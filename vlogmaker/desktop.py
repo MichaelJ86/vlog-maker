@@ -50,8 +50,51 @@ QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #c9b8a8; bo
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QCheckBox::indicator:disabled {{ background: #f0ebe5; }}
 QLabel#hint {{ color: #8a7b70; font-size: 9pt; }}
+QPushButton#choice {{ background: #fff; border: 2px solid #e3d8cc; border-radius: 10px; padding: 10px 18px;
+  font-size: 11pt; font-weight: bold; color: #6b5a4e; }}
+QPushButton#choice:hover {{ border-color: {ACCENT}; }}
+QPushButton#choice:checked {{ background: {ACCENT}; border-color: {ACCENT}; color: white; }}
 QLabel#title {{ font-size: 18pt; font-weight: bold; }}
 """
+
+
+class ChoiceButtons(QWidget):
+    """A row of buttons where one is picked (one click), with QComboBox-like methods."""
+    currentTextChanged = Signal(str)
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QButtonGroup
+        self.setObjectName("row")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.group = QButtonGroup(self)
+        self.group.setExclusive(True)
+        self.items = list(items)
+        for i, name in enumerate(self.items):
+            b = QPushButton(name)
+            b.setObjectName("choice")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            self.group.addButton(b, i)
+            lay.addWidget(b)
+        lay.addStretch(1)
+        if self.items:
+            self.group.button(0).setChecked(True)
+        self.group.idClicked.connect(lambda i: self.currentTextChanged.emit(self.items[i]))
+
+    def currentText(self):
+        i = self.group.checkedId()
+        return self.items[i] if 0 <= i < len(self.items) else ""
+
+    def findText(self, text):
+        return self.items.index(text) if text in self.items else -1
+
+    def setCurrentIndex(self, i):
+        if 0 <= i < len(self.items):
+            self.group.button(i).setChecked(True)
+            self.currentTextChanged.emit(self.items[i])
 
 
 def icon_path():
@@ -274,8 +317,7 @@ class Main(QMainWindow):
 
         g2 = QGroupBox("② 스타일")
         f2 = QVBoxLayout(g2)
-        self.style = QComboBox()
-        self.style.addItems(styles.list_styles())
+        self.style = ChoiceButtons(styles.list_styles())     # one click, not a drop-down
         i = self.style.findText("엄마취향")
         if i >= 0:
             self.style.setCurrentIndex(i)
