@@ -1,0 +1,189 @@
+"""What is happening in each clip (birthday party, meal, playground, gifts...).
+
+A small image model (CLIP, runs on this PC, nothing is uploaded) looks at a few frames of
+every clip and compares them with scene descriptions (tools/scene_prompts.py). Captions,
+stickers and reaction words then follow the scene instead of being picked at random.
+The model (~90 MB) is downloaded once into models/; without it everything still works,
+just without scene-aware captions. Results are remembered in 작업/장면기록.json.
+"""
+import json
+import os
+import threading
+import urllib.request
+
+import numpy as np
+
+from . import ffm, orient
+from .paths import BASE, WORK_DIR
+
+MODEL = os.path.join(BASE, "models", "clip_vision_q.onnx")
+LABELS = os.path.join(BASE, "models", "scene_labels.npz")
+URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
+_FILE = os.path.join(WORK_DIR, "장면기록.json")
+VERSION = 1
+_lock = threading.Lock()
+_run_lock = threading.Lock()
+_db = None
+_net = {}
+_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32)
+_STD = np.array([0.26862954, 0.26130258, 0.27577711], np.float32)
+
+
+def ensure_model(progress=None):
+    """Download the model the first time. True when it is ready."""
+    if os.path.exists(MODEL) and os.path.getsize(MODEL) > 50_000_000:
+        return True
+    try:
+        os.makedirs(os.path.dirname(MODEL), exist_ok=True)
+        tmp = MODEL + ".part"
+        with urllib.request.urlopen(URL, timeout=60) as r, open(tmp, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got = 0
+            while True:
+                b = r.read(1 << 20)
+                if not b:
+                    break
+                f.write(b)
+                got += len(b)
+                if progress and total:
+                    progress(got / total)
+        os.replace(tmp, MODEL)
+        return True
+    except Exception:
+        return False
+
+
+def available():
+    return os.path.exists(MODEL) and os.path.exists(LABELS)
+
+
+def _labels():
+    if "labels" not in _net:
+        z = np.load(LABELS)
+        keys = [str(k) for k in z["keys"]]
+        emb = z["emb"].astype(np.float32)
+        names = sorted(set(keys))
+        _net["labels"] = (keys, emb, names)
+    return _net["labels"]
+
+
+def _session():
+    if "sess" not in _net:
+        try:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = max(1, (os.cpu_count() or 2) // 2)
+            s = ort.InferenceSession(MODEL, so, providers=["CPUExecutionProvider"])
+            name = s.get_inputs()[0].name
+            _net["sess"] = lambda x: s.run(None, {name: x})[0]
+        except Exception:
+            import cv2
+            n = cv2.dnn.readNetFromONNX(MODEL)
+
+            def run(x):
+                n.setInput(x)
+                return n.forward()
+            _net["sess"] = run
+    return _net["sess"]
+
+
+def _prep(fr):
+    """BGR frame -> CLIP input (224x224, normalised, CHW)."""
+    import cv2
+    h, w = fr.shape[:2]
+    s = 224 / min(h, w)
+    img = cv2.resize(fr, (max(224, round(w * s)), max(224, round(h * s))), interpolation=cv2.INTER_CUBIC)
+    h, w = img.shape[:2]
+    y, x = (h - 224) // 2, (w - 224) // 2
+    img = img[y:y + 224, x:x + 224, ::-1].astype(np.float32) / 255.0
+    return ((img - _MEAN) / _STD).transpose(2, 0, 1)
+
+
+def classify(frames):
+    """[frame] -> (scene names, probabilities per frame [n, scenes])."""
+    keys, emb, names = _labels()
+    x = np.stack([_prep(f) for f in frames]).astype(np.float32)
+    with _run_lock:
+        run = _session()
+        e = np.concatenate([run(x[i:i + 1]) for i in range(len(x))])
+    e = e / np.linalg.norm(e, axis=1, keepdims=True)
+    logits = 100.0 * e @ emb.T                      # [n, prompts]
+    p = np.exp(logits - logits.max(axis=1, keepdims=True))
+    p /= p.sum(axis=1, keepdims=True)
+    out = np.zeros((len(frames), len(names)), np.float32)
+    idx = {n: i for i, n in enumerate(names)}
+    for j, k in enumerate(keys):
+        out[:, idx[k]] += p[:, j]
+    return names, out
+
+
+def _load():
+    global _db
+    if _db is None:
+        try:
+            with open(_FILE, encoding="utf-8") as f:
+                _db = json.load(f)
+        except Exception:
+            _db = {}
+    return _db
+
+
+def _save():
+    os.makedirs(WORK_DIR, exist_ok=True)
+    tmp = _FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(_db, f, ensure_ascii=False)
+    os.replace(tmp, _FILE)
+
+
+def check(clip, fast=False):
+    """Fill clip.scene = {"names": [...], "t": [seconds], "p": [[prob per name]]} (or None)."""
+    clip.scene = None
+    if not available():
+        return
+    key = f"{orient._key(clip.path)}|{getattr(clip, 'fix_rot', 0)}|v{VERSION}"
+    with _lock:
+        e = _load().get(key)
+    if e is None:
+        n = 4 if fast else 6
+        frames = orient._frames(clip, n, size=320)
+        if len(frames) == 0:
+            return
+        k = {90: -1, 270: 1, 180: 2}.get(getattr(clip, "fix_rot", 0), 0)   # upright
+        frames = [np.ascontiguousarray(np.rot90(f, k)) for f in frames]
+        names, p = classify(frames)
+        ts = [round(clip.duration * (i + 1) / (n + 1), 2) for i in range(len(frames))]
+        e = {"names": names, "t": ts, "p": np.round(p, 3).tolist()}
+        with _lock:
+            _load()[key] = e
+            _save()
+    clip.scene = e
+
+
+def probs(clip, s=None, e=None):
+    """Average scene probabilities for a part of the clip (whole clip when s is None)."""
+    sc = getattr(clip, "scene", None)
+    if not sc:
+        return {}
+    t = np.array(sc["t"])
+    p = np.array(sc["p"])
+    if s is not None:
+        mid = (s + e) / 2
+        near = np.argsort(np.abs(t - mid))[:2]       # the two frames closest to this shot
+        inside = (t >= s - 0.5) & (t <= e + 0.5)
+        w = np.where(inside, 1.0, 0.0)
+        w[near] += 0.6
+        p = (p * w[:, None]).sum(0) / w.sum()
+    else:
+        p = p.mean(0)
+    return dict(zip(sc["names"], p.tolist()))
+
+
+def label(clip, s=None, e=None, min_p=0.3):
+    """The scene of this clip / shot, or None when unsure."""
+    pr = probs(clip, s, e)
+    pr.pop("_none", None)
+    if not pr:
+        return None
+    k = max(pr, key=pr.get)
+    return k if pr[k] >= min_p else None

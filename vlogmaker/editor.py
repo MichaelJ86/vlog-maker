@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import analyze, ffm, fx, music, orient, styles, text
+from . import analyze, ffm, fx, music, orient, scene, styles, text
 from .paths import WORK_DIR
 
 FPS = 30
@@ -49,6 +49,7 @@ class Seg:
         self.clip2 = None             # split screen: second clip
         self.start2 = 0.0
         self.card_text = ("", "")     # polaroid caption
+        self.scene = None             # what is happening (scene.py), e.g. "birthday"
         self.punch = None             # seconds into the shot where a quick punch-in happens
         self.sfx = []                 # (name, time) little sound effects
         self.auto_caption = False
@@ -68,7 +69,7 @@ class Seg:
                     chapter=self.chapter, layout=self.layout,
                     trans=list(self.trans) if self.trans else None,
                     clip2=self.clip2.name if self.clip2 else None,
-                    punch=self.punch, slowmo=self.blend)
+                    punch=self.punch, slowmo=self.blend, scene=self.scene)
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -831,6 +832,16 @@ def _no_freeze(segs):
             g.cells = [(c, min(s0, max(0.0, c.duration - D - 0.12))) for c, s0 in g.cells]
 
 
+def _sticker_for(g, rng, default):
+    """(sticker kind, speech-bubble word or None) that suits what is happening in the shot."""
+    from .moments import SCENE_STICKERS
+    kinds, words = SCENE_STICKERS.get(getattr(g, "scene", None), (None, None))
+    if not kinds:
+        return str(rng.choice(default)), None
+    kind = str(rng.choice(kinds))
+    return kind, (str(rng.choice(words)) if kind == "bubble" and words else None)
+
+
 def _pop_in(g, png, t0, t1, sound=None):
     """Overlay that bounces in (a few scaled frames) and fades out, with an optional sound."""
     if t1 - t0 < 0.5:
@@ -986,9 +997,16 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         except Exception:
             pass
         analyze.analyze(c, fast=fast)
+        try:
+            scene.check(c, fast)        # what is happening (birthday, meal, playground...)
+        except Exception:
+            c.scene = None
         adone[0] += 1
         _log(progress, 0.02 + 0.25 * adone[0] / len(clips), f"좋은 장면 찾는 중 {adone[0]}/{len(clips)}")
 
+    if not scene.available():
+        _log(progress, 0.02, "장면 인식 모델 받는 중 (처음 한 번, 약 90MB)")
+        scene.ensure_model(lambda f: _log(progress, 0.02, f"장면 인식 모델 받는 중 {int(f * 100)}%"))
     _log(progress, 0.02, "좋은 장면 찾는 중")
     with ThreadPoolExecutor(max(1, min(3, (os.cpu_count() or 2) // 2))) as ex:
         list(ex.map(_an, clips))
@@ -1028,6 +1046,10 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
     captions = read_captions(captions_file)
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards)
+    from . import moments as _mom
+    for g in segs:
+        if g.kind == "body":
+            g.scene = _mom.scene_of(g, _mom.holiday(g.clip.time.date()))
     if segs:
         segs[0].trans = ("cut", CUT)
     for a, b in zip(segs, segs[1:]):
@@ -1088,8 +1110,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 if fun:
                     _pop_in(g, p, 0.2, g.out_len - 0.1, "pop")
                     if fun_rng.random() < 0.9:
-                        kind = str(fun_rng.choice(["hearts", "sparkles", "notes", "flowers", "bubble", "hearts"]))
-                        sp = fx.sticker(os.path.join(wd, f"stk_{i}.png"), W, H, st, kind, fun_rng)
+                        kind, word = _sticker_for(g, fun_rng, ["hearts", "sparkles", "notes", "flowers", "bubble", "hearts"])
+                        sp = fx.sticker(os.path.join(wd, f"stk_{i}.png"), W, H, st, kind, fun_rng, word=word)
                         _pop_in(g, sp, 0.55, g.out_len - 0.1, "sparkle" if kind == "sparkles" else None)
                 else:
                     nxt = segs[i + 1] if i + 1 < len(segs) else None
@@ -1103,8 +1125,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                         g.overlays.append((p, 0.25, g.out_len - 0.2, True))
             if (fun and g.kind == "body" and not g.caption and g.punch is None and g.out_len > 2.5
                     and fun_rng.random() < 0.55):
-                kind = str(fun_rng.choice(["hearts", "notes", "flowers", "bubble", "sparkles"]))
-                sp = fx.sticker(os.path.join(wd, f"stk2_{i}.png"), W, H, st, kind, fun_rng)
+                kind, word = _sticker_for(g, fun_rng, ["hearts", "notes", "flowers", "bubble", "sparkles"])
+                sp = fx.sticker(os.path.join(wd, f"stk2_{i}.png"), W, H, st, kind, fun_rng, word=word)
                 _pop_in(g, sp, 0.5, g.out_len - 0.15, "sparkle" if kind in ("sparkles", "bubble") else None)
             if fun and g.kind in ("title", "ending"):
                 for j, kind in enumerate(("hearts", "sparkles")):
@@ -1113,12 +1135,16 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     _pop_in(g, sp, 0.55 + 0.25 * j, g.out_len - 0.15)
             if fun and g.punch is not None and g.punch + 0.6 < g.out_len:
                 kind = "lol" if fun_rng.random() < 0.7 else "wow"
+                if g.scene in ("birthday", "cake", "gifts") and fun_rng.random() < 0.6:
+                    kind = "confetti"
                 sp = fx.sticker(os.path.join(wd, f"lol_{i}.png"), W, H, st, kind, fun_rng)
                 _pop_in(g, sp, g.punch + 0.05, min(g.out_len - 0.05, g.punch + 1.6), "boing")
             if (not fun and emph_left and g.punch is not None and g.punch + 0.8 < g.out_len
                     and not any(os.path.basename(o[0]).startswith("auto_") for o in g.overlays)):
                 from .moments import EMPH
-                words = [x for x in EMPH.get(st.get("moments_tone", "family"), EMPH["family"])
+                from .moments import SCENE_EMPH
+                base_words = SCENE_EMPH.get(g.scene) or EMPH.get(st.get("moments_tone", "family"), EMPH["family"])
+                words = [x for x in base_words
                          if x not in emph_used] or EMPH["family"]
                 wtxt = str(fun_rng.choice(words))
                 emph_used.add(wtxt)

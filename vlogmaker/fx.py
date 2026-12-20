@@ -200,7 +200,7 @@ def _star(d, cx, cy, r, fill, points=4, inner=0.38):
     d.polygon(pts, fill=fill)
 
 
-def sticker(path, W, H, st, kind, rng, near=None):
+def sticker(path, W, H, st, kind, rng, near=None, word=None):
     """Full-frame transparent PNG with a little hand-made sticker.
     kind: hearts | sparkles | notes | flowers | bubble | lol (ㅋㅋㅋ) | wow (!!) | blush"""
     s = min(W, H) / 1080.0
@@ -261,8 +261,50 @@ def sticker(path, W, H, st, kind, rng, near=None):
                 px, py = x + r * 1.05 * np.cos(a), y + r * 1.05 * np.sin(a)
                 d.ellipse([px - r, py - r, px + r, py + r], fill=petal)
             d.ellipse([x - r * 0.7, y - r * 0.7, x + r * 0.7, y + r * 0.7], fill=(255, 236, 150, 255))
+    elif kind == "balloons":
+        cols = [(255, 128, 170, 255), (255, 214, 92, 255), (140, 200, 255, 255)]
+        for k in range(3):
+            r = 40 * s
+            x, y = cx + (k - 1) * 66 * s, cy - (k % 2) * 46 * s
+            ds.line([(x + 3 * s, y + r * 1.2 + 5 * s), (x - 8 * s + 3 * s, y + r * 3.2 + 5 * s)], fill=(0, 0, 0, 70), width=max(2, int(4 * s)))
+            d.line([(x, y + r * 1.2), (x - 8 * s, y + r * 3.2)], fill=white, width=max(2, int(4 * s)))
+            ds.ellipse([x - r + 3 * s, y - r * 1.2 + 5 * s, x + r + 3 * s, y + r * 1.2 + 5 * s], fill=(0, 0, 0, 80))
+            d.ellipse([x - r - 4 * s, y - r * 1.2 - 4 * s, x + r + 4 * s, y + r * 1.2 + 4 * s], fill=white)
+            d.ellipse([x - r, y - r * 1.2, x + r, y + r * 1.2], fill=cols[k])
+            d.polygon([(x - 8 * s, y + r * 1.25 + 8 * s), (x + 8 * s, y + r * 1.25 + 8 * s), (x, y + r * 1.15)], fill=cols[k])
+            d.ellipse([x - r * 0.55, y - r * 0.8, x - r * 0.2, y - r * 0.3], fill=(255, 255, 255, 170))
+    elif kind == "confetti":
+        cols = [(255, 128, 170, 255), (255, 214, 92, 255), (140, 200, 255, 255), (170, 230, 160, 255), white]
+        for k in range(22):
+            x, y = cx + rng.uniform(-170, 170) * s, cy + rng.uniform(-110, 110) * s
+            c = cols[k % len(cols)]
+            r = rng.uniform(7, 13) * s
+            if k % 3 == 0:
+                d.ellipse([x - r, y - r, x + r, y + r], fill=c)
+            else:
+                a = rng.uniform(0, np.pi)
+                dx, dy = np.cos(a) * r * 1.4, np.sin(a) * r * 1.4
+                ds.line([(x - dx + 2 * s, y - dy + 4 * s), (x + dx + 2 * s, y + dy + 4 * s)], fill=(0, 0, 0, 60), width=max(3, int(8 * s)))
+                d.line([(x - dx, y - dy), (x + dx, y + dy)], fill=c, width=max(3, int(8 * s)))
+    elif kind == "snow":
+        for k in range(5):
+            r = rng.uniform(18, 34) * s
+            x, y = cx + rng.uniform(-150, 150) * s, cy + rng.uniform(-90, 90) * s
+            for j in range(3):
+                a = np.pi * j / 3
+                dx, dy = np.cos(a) * r, np.sin(a) * r
+                ds.line([(x - dx + 2 * s, y - dy + 4 * s), (x + dx + 2 * s, y + dy + 4 * s)], fill=(0, 0, 0, 70), width=max(2, int(6 * s)))
+                d.line([(x - dx, y - dy), (x + dx, y + dy)], fill=white, width=max(2, int(6 * s)))
+            d.ellipse([x - r * 0.25, y - r * 0.25, x + r * 0.25, y + r * 0.25], fill=white)
+    elif kind == "bubbles":          # soap bubbles
+        for k in range(5):
+            r = rng.uniform(20, 46) * s
+            x, y = cx + rng.uniform(-140, 140) * s, cy + rng.uniform(-90, 90) * s
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(200, 235, 255, 70), outline=(255, 255, 255, 230),
+                      width=max(2, int(4 * s)))
+            d.ellipse([x - r * 0.55, y - r * 0.6, x - r * 0.15, y - r * 0.25], fill=(255, 255, 255, 200))
     elif kind == "bubble":           # little speech bubble: 귀요미 / 히히 / 짱!
-        word = str(rng.choice(["귀요미", "히히", "짱!", "최고!", "헤헤", "뿌잉", "사랑해"]))
+        word = word or str(rng.choice(["귀요미", "히히", "짱!", "최고!", "헤헤", "뿌잉", "사랑해"]))
         f = text.font(st.get("font_sticker", st["font_caption"]), int(64 * s))
         tw = d.textlength(word, font=f)
         bw, bh = tw + 70 * s, 110 * s

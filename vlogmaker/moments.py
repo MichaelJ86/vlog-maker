@@ -88,6 +88,105 @@ EMPH = {"family": ["ㅋㅋㅋㅋㅋ", "빵-!", "대박", "꺄르르", "ㅋㅋㅋ
         "son": ["ㅋㅋㅋㅋㅋ", "꺄르르", "빵-!", "귀여워!!", "와아-!"]}
 
 
+# what is happening in the shot (vlogmaker/scene.py) -> lines that fit it
+SCENE = {
+    "birthday": ["생일 *축하*해♥", "오늘의 주인공은 *너*야", "후~ *소원* 빌기", "케이크 앞에서 *두근두근*",
+                 "(소원은 *비밀*..)", "생일 노래 *다 같이*~", "태어나줘서 *고마워*♥", "한 살 더 *먹었네*~"],
+    "cake": ["후~ *촛불* 끄기", "달콤한 *케이크* 타임", "(소원은 *비밀*..)", "다 같이 *박수*~", "케이크 앞에 *모두 모여*"],
+    "christmas": ["반짝반짝 *트리* 앞에서", "산타 할아버지 *다녀가셨나*?", "(트리 불빛 *너무 예뻐*..)",
+                  "크리스마스 *분위기* 가득~"],
+    "gifts": ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*", "(포장 뜯는 소리 *최고*..)", "선물 받고 *신난* 얼굴",
+              "언박싱 *타임*~"],
+    "meal": ["오늘의 *메뉴*는~", "한 입 먹고 *감탄*", "(잘 먹는 모습 *제일 예뻐*..)", "냠냠 *맛있게* 먹자",
+             "다 같이 *밥* 먹는 시간♥"],
+    "restaurant": ["오늘은 *외식* 하는 날", "맛집 *도착*~", "(배부르게 *먹자*..)"],
+    "cafe": ["달달한 *카페* 타임", "(커피 한 잔의 *여유*..)", "디저트는 *못 참지*~"],
+    "dessert": ["달콤한 *간식* 타임", "간식 앞에선 *눈이 반짝*", "(한 입만 *줄래*..?)"],
+    "cooking": ["꼬마 *셰프* 등장", "(주방이 *난리*지만 행복..)", "오늘은 *요리* 시간~"],
+    "playground": ["놀이터 *접수* 완료", "미끄럼틀 *무한 반복*~", "(엄마는 *벤치*에서 대기 중..)", "그네 타고 *슝*~"],
+    "kids_cafe": ["키즈카페 *출동*!", "(오늘 체력 *다 쓰고 가자*..)", "땀 *뻘뻘* 놀이 시간"],
+    "park": ["공원 *산책*~", "(바람이 *참 좋다*..)", "초록초록 *힐링*", "뛰어노는 게 *제일 좋아*"],
+    "beach": ["바다 *도착*!", "(파도 소리 *힐링*..)", "모래놀이 *삼매경*~"],
+    "pool": ["물놀이 *최고*!", "첨벙첨벙 *신난다*~", "(물 만난 *물고기*..)"],
+    "snow": ["하얀 *눈*이 왔어요", "눈사람 *만들기*~", "(손 시려도 *행복*..)"],
+    "car": ["어디 가는 *길*~", "(차 타면 *꿀잠* 예약..)", "드라이브 *출발*!"],
+    "bath": ["목욕 *시간*~", "(뽀송뽀송 *해지는 중*..)", "보글보글 *거품 놀이*"],
+    "sleeping": ["(천사가 *따로 없네*..)", "꿈나라 *여행* 중", "쌔근쌔근 *꿀잠*♥", "(자는 모습 *제일 예뻐*..)"],
+    "arcade": ["오늘은 *인형뽑기* 도전", "한 번만 *더*!", "(집중력 *최고치*..)", "제발 *뽑혀라*~"],
+    "toy_store": ["장난감 가게 *입성*", "(눈이 *휘둥그레*..)", "고르는 데 *한참*~", "뭐 *살까* 고민 중"],
+    "toys": ["장난감 *삼매경*", "(혼자서도 *잘 놀아요*..)", "오늘의 *놀이*는~", "레고 *장인* 등장"],
+    "drawing": ["꼬마 *화가* 등장", "(뭘 그리는 *걸까*..?)", "오늘의 *작품*~"],
+    "book": ["책 읽는 *시간*", "(집중하는 얼굴 *너무 귀여워*..)", "오늘도 *한 뼘* 자라는 중"],
+    "zoo": ["동물 *친구들* 만나러~", "(눈을 *못 떼네*..)", "우와 *신기하다*!"],
+    "amusement": ["놀이공원 *출동*!", "(심장이 *두근두근*..)", "꺄~ *신난다*"],
+    "bike": ["씽씽 *달려라*~", "(어느새 *혼자서도* 잘 타네..)", "바람을 *가르며*"],
+    "dance": ["흥 *폭발* 댄스타임", "(이 춤 *저장*..ㅋㅋ)", "리듬 타는 *중*~"],
+    "sports": ["에너지 *발산* 중", "(운동 신경 *누구 닮았지*..?)", "열정 *가득*~"],
+    "music": ["꼬마 *연주자*", "(오늘의 *공연*..♥)"],
+    "tv": ["(완전 *집중* 모드..)", "잠깐 *쉬어가기*~"],
+    "hiking": ["숲 *산책*~", "(공기가 *너무 좋다*..)", "한 걸음씩 *영차영차*"],
+    "travel": ["여행 *출발*!", "(설레는 *여행길*..)", "새로운 곳 *도착*~"],
+    "shopping": ["오늘은 *쇼핑* 데이", "(장바구니 *가득*..)"],
+    "school": ["꼬마 *학생* 등장", "(친구들이랑 *즐거운 시간*..)"],
+    "night_view": ["반짝이는 *밤*", "(야경이 *너무 예쁘다*..)"],
+}
+# a day's opening line when the whole day is clearly about one thing
+SCENE_DAY = {"birthday": ["오늘은 *생일 파티*!", "기다리고 기다리던 *생일*", "세상에서 제일 *특별한 날*♥"],
+             "beach": ["오늘은 *바다*로!"], "pool": ["오늘은 *물놀이* 하는 날"], "amusement": ["오늘은 *놀이공원* 가는 날"],
+             "zoo": ["오늘은 *동물원* 나들이"], "travel": ["*여행* 첫날"], "kids_cafe": ["오늘은 *키즈카페* 가는 날"],
+             "snow": ["*눈* 오는 날"], "hiking": ["오늘은 *숲* 나들이"]}
+# stickers and speech-bubble words that suit the scene (아들자랑)
+SCENE_STICKERS = {
+    "birthday": (["balloons", "confetti", "hearts", "bubble"], ["축하해!", "생일 축하♥", "후~", "짝짝짝"]),
+    "cake": (["confetti", "sparkles", "bubble"], ["후~", "짝짝짝", "달콤해"]),
+    "christmas": (["snow", "sparkles", "bubble"], ["메리 크리스마스", "산타 짱!", "반짝반짝"]),
+    "gifts": (["sparkles", "confetti", "bubble"], ["두근두근", "우와!", "뭐지 뭐지?"]),
+    "meal": (["hearts", "bubble"], ["냠냠", "맛있다!", "한 입 더!"]),
+    "restaurant": (["hearts", "bubble"], ["냠냠", "맛있다!"]),
+    "cafe": (["hearts", "bubble"], ["달달해", "냠냠"]),
+    "dessert": (["hearts", "sparkles", "bubble"], ["냠냠", "달콤해", "한 입만!"]),
+    "cooking": (["sparkles", "bubble"], ["요리왕!", "조물조물"]),
+    "sleeping": (["sparkles", "bubble"], ["쿨쿨", "zzz", "새근새근"]),
+    "bath": (["bubbles", "bubble"], ["첨벙!", "뽀송뽀송"]),
+    "pool": (["bubbles", "bubble"], ["첨벙!", "시원해!"]),
+    "beach": (["bubbles", "notes", "bubble"], ["바다다!", "시원해!"]),
+    "snow": (["snow", "bubble"], ["차가워!", "눈이다!"]),
+    "playground": (["notes", "flowers", "bubble"], ["슝~", "신난다!"]),
+    "kids_cafe": (["notes", "sparkles", "bubble"], ["출동!", "신난다!"]),
+    "park": (["flowers", "notes", "bubble"], ["룰루~", "신난다!"]),
+    "bike": (["notes", "bubble"], ["씽씽~", "출발!"]),
+    "sports": (["sparkles", "bubble"], ["슛!", "영차!", "파이팅!"]),
+    "amusement": (["notes", "confetti", "bubble"], ["꺄~", "신난다!"]),
+    "zoo": (["flowers", "bubble"], ["우와!", "안녕~"]),
+    "dance": (["notes", "sparkles"], None),
+    "music": (["notes"], None),
+    "arcade": (["sparkles", "bubble"], ["제발~", "두근두근", "할 수 있어!"]),
+    "toy_store": (["sparkles", "bubble"], ["갖고 싶다!", "우와!", "이거 살래!"]),
+    "toys": (["sparkles", "notes", "bubble"], ["놀이 중", "집중!"]),
+    "drawing": (["flowers", "bubble"], ["작품 완성!", "쓱쓱"]),
+    "book": (["sparkles", "bubble"], ["집중!", "음~"]),
+    "car": (["notes", "bubble"], ["부릉부릉", "출발!"]),
+    "travel": (["notes", "sparkles", "bubble"], ["출발!", "설렌다~"]),
+}
+# big reaction words by scene (엄마취향)
+SCENE_EMPH = {"birthday": ["축하해!!", "생일 축하♥", "짝짝짝"], "cake": ["짝짝짝", "후~!"],
+              "meal": ["냠냠", "꿀맛"], "dessert": ["냠냠", "꿀맛"], "gifts": ["우와-!", "대박"],
+              "arcade": ["제발..!", "앗!", "아깝다!"], "pool": ["첨벙!"], "snow": ["차가워!"],
+              "playground": ["슝-!"], "amusement": ["꺄-!"], "dance": ["흥 폭발", "춤신춤왕"]}
+
+
+def scene_of(g, holiday_name=None):
+    """Scene key for a shot (None when unsure); birthday-cake shots on a holiday become 'cake'."""
+    try:
+        from . import scene
+        lab = scene.label(g.clip, g.start, g.start + g.src_len, min_p=0.35)
+    except Exception:
+        return None
+    if lab == "birthday" and holiday_name in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
+        lab = "cake"
+    return lab
+
+
 # 아들자랑: cute / funny / proud-parent tone
 SON_MOOD = {
     "laugh": ["웃음 *자동재생* 중", "이 웃음 *실화*냐", "우리 집 *개그맨*", "빵 터짐 *주의*", "웃음소리 *1등*"],
@@ -169,6 +268,27 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
         every = max(3.0, every)
     last_t, t = -99.0, 0.0
     seen_day = set()
+    # the day's theme: a scene that clearly dominates that day's clips (e.g. a birthday party)
+    day_theme = {}
+    try:
+        from . import scene as _scene
+        per_day = {}
+        for g in body:
+            pr = _scene.probs(g.clip)
+            if pr:
+                per_day.setdefault(g.clip.time.date(), []).append(pr)
+        for d, lst in per_day.items():
+            best = None
+            for k in SCENE_DAY:
+                v = max(p.get(k, 0) for p in lst)
+                if v >= 0.5 and (best is None or v > best[1]):
+                    best = (k, v)
+            if best:
+                day_theme[d] = best[0]
+    except Exception:
+        pass
+    for g in body:
+        g.scene = scene_of(g, holiday(g.clip.time.date()))
     for g in segs:
         t0 = t
         t += g.out_len
@@ -187,8 +307,13 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
         seen_day.add(d)
         if new_day:
             hol = holiday(d)
+            theme = day_theme.get(d)
             if hol and hol in HOLIDAY:
                 line = pick(HOLIDAY[hol])
+            elif theme and not (theme == "birthday" and hol):
+                line = pick(SCENE_DAY[theme])
+            elif getattr(g, "scene", None) in SCENE:      # the first shot clearly shows something
+                line = pick(SCENE[g.scene])
             elif d.weekday() >= 5 and rng.random() < 0.5:
                 line = pick(WEEKEND)
             elif d.weekday() in WEEKDAY and rng.random() < 0.4:
@@ -204,6 +329,9 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                     line = pick(lines)
                     if line:
                         break
+            sc = getattr(g, "scene", None)
+            if not line and sc in SCENE and rng.random() < 0.85:
+                line = pick(SCENE[sc])
             if not line:
                 loud = _window(c, "loud", g.start, g.start + g.src_len, step)
                 mot = _window(c, "motion", g.start, g.start + g.src_len, step)
