@@ -832,6 +832,11 @@ def open_path(p):
 
 
 def main():
+    try:
+        from . import updater
+        updater.cleanup()      # leftovers of renamed / removed files
+    except Exception:
+        pass
     if sys.platform == "win32":
         try:  # own taskbar icon instead of python's
             import ctypes

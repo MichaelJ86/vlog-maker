@@ -24,13 +24,14 @@ DEFAULTS = dict(
 )
 
 
+ALIASES = {"주영취향": "엄마취향"}   # old names keep working
+
+
 def list_styles():
     if not os.path.isdir(STYLE_DIR):
         return []
-    return sorted(os.path.splitext(f)[0] for f in os.listdir(STYLE_DIR) if f.endswith(".json"))
-
-
-ALIASES = {"주영취향": "엄마취향"}   # old names keep working
+    return sorted(os.path.splitext(f)[0] for f in os.listdir(STYLE_DIR)
+                  if f.endswith(".json") and os.path.splitext(f)[0] not in ALIASES)
 
 
 def load(name):
