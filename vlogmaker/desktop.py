@@ -50,6 +50,10 @@ QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #c9b8a8; bo
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QCheckBox::indicator:disabled {{ background: #f0ebe5; }}
 QLabel#hint {{ color: #8a7b70; font-size: 9pt; }}
+QPushButton#fxchoice {{ background: #fff; border: 1px solid #e3d8cc; border-radius: 8px; padding: 5px 4px; font-size: 9pt; }}
+QPushButton#fxchoice:hover {{ border-color: {ACCENT}; }}
+QPushButton#fxchoice:checked {{ background: {ACCENT}; border-color: {ACCENT}; color: white; font-weight: bold; }}
+QPushButton#fxchoice:disabled {{ color: #c9bdb2; }}
 QPushButton#choice {{ background: #fff; border: 2px solid #e3d8cc; border-radius: 10px; padding: 10px 18px;
   font-size: 11pt; font-weight: bold; color: #6b5a4e; }}
 QPushButton#choice:hover {{ border-color: {ACCENT}; }}
@@ -305,6 +309,26 @@ class Main(QMainWindow):
         self.caption.textEdited.connect(self.on_caption)
         cap.addWidget(self.caption, 1)
         ll.addLayout(cap)
+        # per-clip effect (situation / emotion) — one click
+        from . import expr
+        from PySide6.QtWidgets import QButtonGroup, QGridLayout
+        eh = QLabel("선택한 영상 연출 (영상 사진을 누르고 고르세요. 여러 개를 골라도 돼요)")
+        ll.addWidget(eh)
+        grid = QGridLayout()
+        grid.setSpacing(4)
+        self.fx_group = QButtonGroup(self)
+        self.fx_group.setExclusive(True)
+        self.fx_keys = list(expr.PRESETS)
+        for n, key in enumerate(self.fx_keys):
+            b = QPushButton(expr.PRESETS[key][0])
+            b.setObjectName("fxchoice")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            self.fx_group.addButton(b, n)
+            grid.addWidget(b, n // 6, n % 6)
+        self.fx_group.button(0).setChecked(True)
+        self.fx_group.idClicked.connect(self.on_effect)
+        ll.addLayout(grid)
         self.count = QLabel("")
         self.count.setObjectName("hint")
         ll.addWidget(self.count)
@@ -465,7 +489,7 @@ class Main(QMainWindow):
             item.setData(Qt.UserRole, k)
             item.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop)
             self.list.addItem(item)
-            self.clips[k] = dict(clip=None, caption="", item=item)
+            self.clips[k] = dict(clip=None, caption="", item=item, effect="auto")
             job = ThumbJob(k)
             job.sig.done.connect(self.on_thumb)
             self.pool.start(job)
@@ -527,6 +551,9 @@ class Main(QMainWindow):
         if not c:
             return
         cap = f"\n💬 {d['caption']}" if d["caption"] else ""
+        from . import expr
+        if d.get("effect", "auto") != "auto":
+            cap += f"\n🎬 {expr.PRESETS[d['effect']][0]}"
         slow = " · 슬로" if c.is_slowmo_source else ""
         d["item"].setText(f"{c.time:%m/%d %H:%M}\n{c.duration:.0f}초{slow}{cap}")
         d["item"].setToolTip(path)
@@ -583,12 +610,33 @@ class Main(QMainWindow):
 
     def on_select(self):
         its = self.list.selectedItems()
+        if its:
+            keys = {self.clips[it.data(Qt.UserRole)].get("effect", "auto") for it in its}
+            k = keys.pop() if len(keys) == 1 else None
+            self.fx_group.setExclusive(False)
+            for n, key in enumerate(self.fx_keys):
+                self.fx_group.button(n).setChecked(key == k)
+            self.fx_group.setExclusive(True)
         if len(its) == 1:
             self.caption.setEnabled(True)
             self.caption.setText(self.clips[its[0].data(Qt.UserRole)]["caption"])
         else:
             self.caption.setText("")
             self.caption.setEnabled(len(its) == 1)
+
+    def on_effect(self, n):
+        its = self.list.selectedItems()
+        if not its:
+            self.status.setText("먼저 왼쪽에서 영상 사진을 눌러 고른 다음 연출을 고르세요.")
+            self.fx_group.button(0).setChecked(True)
+            return
+        key = self.fx_keys[n]
+        for it in its:
+            k = it.data(Qt.UserRole)
+            self.clips[k]["effect"] = key
+            self.refresh_item(k)
+        from . import expr
+        self.status.setText(f"{len(its)}개 영상에 '{expr.PRESETS[key][0]}' 연출을 골랐어요.")
 
     def on_caption(self, text):
         its = self.list.selectedItems()
@@ -600,7 +648,14 @@ class Main(QMainWindow):
     # ---- style & music
     def on_style(self, name):
         try:
-            self.style_desc.setText(styles.load(name).get("description", ""))
+            st = styles.load(name)
+            self.style_desc.setText(st.get("description", ""))
+            if hasattr(self, "cards"):         # options follow the style's own defaults
+                self.cards.setChecked(bool(st.get("date_cards", True)))
+                self.chips.setChecked(bool(st.get("time_chips", True)))
+                self.stamp.setChecked(bool(st.get("date_stamp", False)))
+                self.moments.setChecked(bool(st.get("moments", True)))
+                self.cookie.setChecked(bool(st.get("cookie", True)))
         except Exception as e:
             self.style_desc.setText(str(e))
 
@@ -680,7 +735,8 @@ class Main(QMainWindow):
                     time_chips=self.chips.isChecked(), date_cards=self.cards.isChecked(),
                     moments_on=self.moments.isChecked(),
                     slowmo=self.slowmo.isChecked(), cookie=self.cookie.isChecked(),
-                    ending_text=self.ending.text().strip() or None)
+                    ending_text=self.ending.text().strip() or None,
+                    effects={k: d.get("effect", "auto") for k, d in ok if d.get("effect", "auto") != "auto"})
 
     def make(self):
         if self.worker and self.worker.isRunning():

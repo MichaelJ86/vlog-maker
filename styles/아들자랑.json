@@ -46,7 +46,7 @@
   "_재미": "자막이 통통 튀어나오고, 웃음이 터지면 줌·스티커·효과음",
   "fun": true,
   "punch_gap": 2,
-  "punch_jump": 9,
+  "punch_jump": 7,
   "moments": true,
   "moments_tone": "son",
   "moments_every": 5,

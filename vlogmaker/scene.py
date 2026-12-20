@@ -188,7 +188,7 @@ SEASONAL = {   # scenes that only make sense in these months
 }
 
 
-def label(clip, s=None, e=None, min_p=0.3, lead=2.0):
+def label(clip, s=None, e=None, min_p=0.28, lead=1.8):
     """The scene of this clip / shot, or None when unsure: clearly likely on its own, or well
     ahead of the runner-up (with 120 scenes the votes spread out between close ones)."""
     pr = probs(clip, s, e)
@@ -202,6 +202,6 @@ def label(clip, s=None, e=None, min_p=0.3, lead=2.0):
     order = sorted(pr, key=pr.get, reverse=True)
     k = order[0]
     second = pr[order[1]] if len(order) > 1 else 0.0
-    if pr[k] >= min_p or (pr[k] >= 0.22 and pr[k] >= lead * second):
+    if pr[k] >= min_p or (pr[k] >= 0.2 and pr[k] >= lead * second):
         return k
     return None

@@ -74,6 +74,33 @@ def _whoosh():
     return 0.16 * x / (np.abs(x).max() + 1e-9)
 
 
+def _dun():
+    """두둥: two low thumps."""
+    n = int(0.9 * SR)
+    t = np.arange(n) / SR
+    x = np.zeros(n)
+    for t0 in (0.0, 0.32):
+        i = int(t0 * SR)
+        tt = t[: n - i]
+        f = 70 + 60 * np.exp(-tt * 18)
+        x[i:] += np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-tt * 6) * (1.0 if t0 == 0 else 1.2)
+    return 0.45 * x
+
+
+def _zing():
+    """Shock: a fast rising swish with a bright edge."""
+    n = int(0.45 * SR)
+    t = np.arange(n) / SR
+    rng = np.random.default_rng(5)
+    noise = rng.normal(0, 1, n)
+    env = np.minimum(1, t / 0.25) * np.exp(-np.maximum(0, t - 0.25) * 20)
+    f = 300 + 2400 * (t / 0.45) ** 2
+    tone = np.sin(2 * np.pi * np.cumsum(f) / SR)
+    k = 30
+    sm = np.convolve(noise, np.ones(k) / k, mode="same")
+    return 0.16 * env * (0.6 * tone + 0.8 * (noise - sm))
+
+
 _LIB = None
 
 
@@ -84,7 +111,8 @@ def sfx_track(path, length, events):
     n = int(length * SR) + 1
     out = np.zeros(n)
     if _LIB is None:
-        _LIB = dict(shutter=_shutter(), pop=_pop(), boing=_boing(), sparkle=_sparkle(), whoosh=_whoosh())
+        _LIB = dict(shutter=_shutter(), pop=_pop(), boing=_boing(), sparkle=_sparkle(), whoosh=_whoosh(),
+                    dun=_dun(), zing=_zing())
     lib = _LIB
     for name, t in events:
         s = lib[name]
