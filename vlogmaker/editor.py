@@ -1133,13 +1133,14 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     near = (W * (0.24 if j == 0 else 0.76), H * (0.3 if j == 0 else 0.68))
                     sp = fx.sticker(os.path.join(wd, f"deco_{i}_{j}.png"), W, H, st, kind, fun_rng, near=near)
                     _pop_in(g, sp, 0.55 + 0.25 * j, g.out_len - 0.15)
-            if fun and g.punch is not None and g.punch + 0.6 < g.out_len:
+            from .moments import NO_LAUGH
+            if fun and g.punch is not None and g.punch + 0.6 < g.out_len and g.scene not in NO_LAUGH:
                 kind = "lol" if fun_rng.random() < 0.7 else "wow"
                 if g.scene in ("birthday", "cake", "gifts") and fun_rng.random() < 0.6:
                     kind = "confetti"
                 sp = fx.sticker(os.path.join(wd, f"lol_{i}.png"), W, H, st, kind, fun_rng)
                 _pop_in(g, sp, g.punch + 0.05, min(g.out_len - 0.05, g.punch + 1.6), "boing")
-            if (not fun and emph_left and g.punch is not None and g.punch + 0.8 < g.out_len
+            if (not fun and emph_left and g.punch is not None and g.scene not in NO_LAUGH and g.punch + 0.8 < g.out_len
                     and not any(os.path.basename(o[0]).startswith("auto_") for o in g.overlays)):
                 from .moments import EMPH
                 from .moments import SCENE_EMPH

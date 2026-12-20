@@ -20,7 +20,7 @@ MODEL = os.path.join(BASE, "models", "clip_vision_q.onnx")
 LABELS = os.path.join(BASE, "models", "scene_labels.npz")
 URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
 _FILE = os.path.join(WORK_DIR, "장면기록.json")
-VERSION = 1
+VERSION = 3
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _db = None
@@ -179,11 +179,29 @@ def probs(clip, s=None, e=None):
     return dict(zip(sc["names"], p.tolist()))
 
 
-def label(clip, s=None, e=None, min_p=0.3):
-    """The scene of this clip / shot, or None when unsure."""
+SEASONAL = {   # scenes that only make sense in these months
+    "hanbok": (1, 2, 9, 10), "halloween": (10, 11), "santa_costume": (11, 12, 1), "christmas": (11, 12, 1),
+    "cherry_blossom": (3, 4, 5), "autumn_leaves": (9, 10, 11, 12), "snow": (11, 12, 1, 2, 3),
+    "snowman": (11, 12, 1, 2, 3), "sledding": (11, 12, 1, 2, 3), "ski": (11, 12, 1, 2, 3),
+    "ice_skating": (10, 11, 12, 1, 2, 3), "sprinkler": (5, 6, 7, 8, 9), "valley": (5, 6, 7, 8, 9),
+    "pool": (5, 6, 7, 8, 9), "fireworks": (1, 5, 6, 7, 8, 9, 10, 12),
+}
+
+
+def label(clip, s=None, e=None, min_p=0.3, lead=2.0):
+    """The scene of this clip / shot, or None when unsure: clearly likely on its own, or well
+    ahead of the runner-up (with 120 scenes the votes spread out between close ones)."""
     pr = probs(clip, s, e)
     pr.pop("_none", None)
     if not pr:
         return None
-    k = max(pr, key=pr.get)
-    return k if pr[k] >= min_p else None
+    m = getattr(getattr(clip, "time", None), "month", None)
+    for k, months in SEASONAL.items():     # a hanbok in July is surely something else
+        if m and m not in months:
+            pr.pop(k, None)
+    order = sorted(pr, key=pr.get, reverse=True)
+    k = order[0]
+    second = pr[order[1]] if len(order) > 1 else 0.0
+    if pr[k] >= min_p or (pr[k] >= 0.22 and pr[k] >= lead * second):
+        return k
+    return None

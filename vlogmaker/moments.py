@@ -175,11 +175,30 @@ SCENE_EMPH = {"birthday": ["축하해!!", "생일 축하♥", "짝짝짝"], "cak
               "playground": ["슝-!"], "amusement": ["꺄-!"], "dance": ["흥 폭발", "춤신춤왕"]}
 
 
+GROUP_STICKERS = {
+    "party": SCENE_STICKERS["birthday"], "food": SCENE_STICKERS["meal"], "sweet": SCENE_STICKERS["dessert"],
+    "water": SCENE_STICKERS["pool"], "snow": SCENE_STICKERS["snow"], "outdoor": SCENE_STICKERS["park"],
+    "active": SCENE_STICKERS["sports"], "calm": (["sparkles", "flowers"], None), "sleep": SCENE_STICKERS["sleeping"],
+    "animal": (["hearts", "flowers", "bubble"], ["안녕~", "귀여워!", "우와!"]), "ride": SCENE_STICKERS["car"],
+    "sparkle": (["sparkles", "hearts"], None), "music": SCENE_STICKERS["music"], "sad": (["hearts"], ["토닥토닥", "괜찮아"]),
+}
+from .scene_more import MORE as _MORE  # noqa: E402
+for _k, (_prompts, _lines, _grp) in _MORE.items():
+    SCENE.setdefault(_k, _lines)
+    SCENE_STICKERS.setdefault(_k, GROUP_STICKERS.get(_grp, GROUP_STICKERS["sparkle"]))
+SCENE_EMPH.update({"pizza": ["냠냠", "꿀맛"], "chicken": ["냠냠", "꿀맛"], "noodles": ["후루룩", "꿀맛"],
+                   "ice_cream": ["냠냠", "달콤♥"], "fireworks": ["펑-!", "우와-!"], "sprinkler": ["첨벙!", "꺄-!"],
+                   "trampoline": ["점프-!", "슝-!"], "bed_jumping": ["점프-!", "꺄르르"], "soccer": ["슛-!", "골인!"],
+                   "dog": ["멍멍!", "귀여워!"], "cat": ["냥!", "심쿵"], "sledding": ["슝-!", "꺄-!"],
+                   "kiss": ["쪽♥"], "hug": ["꼬옥♥"], "graduation": ["축하해!!", "짝짝짝"], "wedding": ["축하해요!!"]})
+NO_LAUGH = {"crying", "hospital", "sleeping", "nap"}     # never pop "ㅋㅋㅋ" here
+
+
 def scene_of(g, holiday_name=None):
     """Scene key for a shot (None when unsure); birthday-cake shots on a holiday become 'cake'."""
     try:
         from . import scene
-        lab = scene.label(g.clip, g.start, g.start + g.src_len, min_p=0.35)
+        lab = scene.label(g.clip, g.start, g.start + g.src_len)
     except Exception:
         return None
     if lab == "birthday" and holiday_name in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
@@ -330,7 +349,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                     if line:
                         break
             sc = getattr(g, "scene", None)
-            if not line and sc in SCENE and rng.random() < 0.85:
+            if not line and sc in SCENE and (sc in NO_LAUGH or rng.random() < 0.85):
                 line = pick(SCENE[sc])
             if not line:
                 loud = _window(c, "loud", g.start, g.start + g.src_len, step)
