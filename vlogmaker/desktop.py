@@ -318,7 +318,7 @@ class Main(QMainWindow):
                            ("가로 16:9 (유튜브)", "16:9"), ("정사각 1:1", "1:1")):
             self.aspect.addItem(label, val)
         self.length = QComboBox()
-        for label, val in (("자동", None), ("10초", 10), ("20초", 20), ("30초", 30), ("1분", 60), ("1분 30초", 90), ("2분", 120),
+        for label, val in (("자동", None), ("10초", 10), ("15초", 15), ("20초", 20), ("30초", 30), ("1분", 60), ("1분 30초", 90), ("2분", 120),
                            ("3분", 180), ("5분", 300)):
             self.length.addItem(label, val)
         f4.addRow("화면 비율", self.aspect)
