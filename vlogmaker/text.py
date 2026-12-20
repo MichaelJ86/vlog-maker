@@ -177,6 +177,29 @@ def caption(path, w, h, st, text):
     return c.save(path)
 
 
+def emphasis(path, w, h, st, text, rng=None):
+    """Big reaction word (ㅋㅋㅋ, 대박...) in white with a thick black outline, a little tilted."""
+    s = _scale(w, h)
+    f = font(st.get("font_emph", "Jua-Regular.ttf"), int(st.get("emph_size", 110) * s))
+    c = Canvas(w, h)
+    d = ImageDraw.Draw(c.img)
+    tw = d.textlength(text, font=f)
+    while tw > w * 0.8 and f.size > 30:
+        f = font(st.get("font_emph", "Jua-Regular.ttf"), int(f.size * 0.9))
+        tw = d.textlength(text, font=f)
+    x = w / 2 + (float(rng.uniform(-0.12, 0.12)) * w if rng is not None else 0)
+    x = min(max(x, tw / 2 + 0.06 * w), w - tw / 2 - 0.06 * w)
+    y = h * st.get("emph_y", 0.58)
+    c.text((x, y), text, f, st.get("emph_color", "#ffffff"), shadow=0.5,
+           stroke=max(4, int(9 * s)), stroke_fill="#111111")
+    img = c.img
+    if rng is not None:       # a slight tilt makes it feel hand-placed
+        ang = float(rng.uniform(-6, 6))
+        c.img = img.rotate(ang, resample=Image.BICUBIC, center=(x, y))
+        c.shadow = c.shadow.rotate(ang, resample=Image.BICUBIC, center=(x, y))
+    return c.save(path)
+
+
 def corner_label(path, w, h, st, text):
     s = _scale(w, h)
     c = Canvas(w, h)

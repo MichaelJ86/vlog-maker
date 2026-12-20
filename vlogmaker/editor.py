@@ -333,6 +333,13 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     beat = 60.0 / bpm
     segs = []
     used = {c.path: [] for c in clips}
+    min_shot = float(st.get("min_shot", 0))      # no shot shorter than this (on the beat)
+
+    def shot_len(beats):
+        return max(beats, int(np.ceil(min_shot / beat - 0.05))) * beat
+
+    dayf = st.get("day_fade") or ["fadewhite", 0.6]     # how a new day / month comes in
+    day_tr = (str(dayf[0]), float(dayf[1]))
     short = target <= 25      # 10 / 20 second clips: no collage, cards, ending or cookie
 
     # ---- intro: highlight collage, cells pop in one by one on the beat
@@ -414,9 +421,9 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         while got < budget * 0.85 and tries < 12:
             tries += 1
             # talking -> let it breathe; lots of action -> quick cuts
-            choices = {"talk": [6, 8, 8], "action": [2, 4, 4, 6]}.get(kind, st["cut_beats"])
+            choices = {"talk": [6, 8, 8, 10], "action": [4, 6, 6, 8]}.get(kind, st["cut_beats"])
             beats = int(rng.choice(choices))
-            L = beats * beat
+            L = shot_len(beats)
             factor, blend = 1.0, False   # slow motion is added sparingly afterwards
             src_L = L * factor
             if src_L > c.duration - 0.4:
@@ -440,12 +447,12 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             body.append(g)
             got += L
     # still short of the target? add the best leftover moments anywhere
-    short = body_target - sum(g.out_len for g in body)
+    missing = body_target - sum(g.out_len for g in body)
     guard = 0
-    while short > beat * 3 and guard < 40:
+    while missing > beat * 3 and guard < 40:
         guard += 1
         beats = int(rng.choice(st["cut_beats"]))
-        L = beats * beat
+        L = shot_len(beats)
         best = None
         for c in pool:
             if L > c.duration - 0.4:
@@ -462,7 +469,14 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         g.zoom = st["push_in"] * (1 if len(body) % 2 == 0 else -1)
         used[c.path].append((s0, s0 + L))
         body.append(g)
-        short -= L
+        missing -= L
+    if target <= 25:      # short reels: stay close to the length asked for
+        while len(body) > 2 and sum(g.out_len for g in body) > body_target + 0.6:
+            cnt = {}
+            for g in body:
+                cnt[g.clip.path] = cnt.get(g.clip.path, 0) + 1
+            multi = [g for g in body if cnt[g.clip.path] > 1]
+            body.remove(max(multi or body, key=lambda g: g.out_len))
     body.sort(key=lambda g: (g.clip.time, g.clip.name, g.start))
 
     # chapters (a new day, or a new month for long periods) and captions
@@ -473,7 +487,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         if day != last_day:
             g.chapter = True
             if last_day is not None:
-                g.trans = ("fadewhite", 0.6)
+                g.trans = day_tr
             last_day = day
         if g.clip.name not in seen_clip:
             seen_clip.add(g.clip.name)
@@ -503,7 +517,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
             card.layout = "card"
             card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
-            card.trans = ("fadewhite", 0.5) if (out_body or segs) else ("cut", CUT)
+            card.trans = (day_tr[0], min(day_tr[1], 0.5)) if (out_body or segs) else ("cut", CUT)
             card.orig_volume = 0.0
             card.zoom = st["push_in"]
             out_body.append(card)
@@ -514,7 +528,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     if short:     # too short for day labels and white flashes
         for g in body:
             g.chapter = False
-            if g.trans[0] == "fadewhite":
+            if g.trans[0] in ("fadewhite", "fadeblack"):
                 g.trans = ("dissolve", float(st.get("dissolve", 0.35)))
     segs += body
 
@@ -721,6 +735,8 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         chain = f"[{k}:v]format=rgba"
         if fade == "out":
             chain += f",fade=t=out:st={max(t0, t1 - 0.3):.3f}:d=0.3:alpha=1"
+        elif fade == "in":
+            chain += f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1"
         elif fade:
             chain += (f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1,"
                       f"fade=t=out:st={max(t0, t1 - 0.35):.2f}:d=0.35:alpha=1")
@@ -1054,6 +1070,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         day_stamps = {}
         fun = bool(st.get("fun"))
         fun_rng = np.random.default_rng(seed + 7)
+        emph_left = max(1, int(round(total_len / 60 * 2))) if st.get("emphasis") else 0
+        emph_used = set()
         for i, g in enumerate(segs):
             if g.kind == "title":
                 p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle)
@@ -1069,16 +1087,44 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)
                 if fun:
                     _pop_in(g, p, 0.2, g.out_len - 0.1, "pop")
-                    if g.auto_caption and fun_rng.random() < 0.6:
-                        kind = str(fun_rng.choice(["hearts", "sparkles"]))
+                    if fun_rng.random() < 0.9:
+                        kind = str(fun_rng.choice(["hearts", "sparkles", "notes", "flowers", "bubble", "hearts"]))
                         sp = fx.sticker(os.path.join(wd, f"stk_{i}.png"), W, H, st, kind, fun_rng)
                         _pop_in(g, sp, 0.55, g.out_len - 0.1, "sparkle" if kind == "sparkles" else None)
                 else:
-                    g.overlays.append((p, 0.25, g.out_len - 0.2, True))
+                    nxt = segs[i + 1] if i + 1 < len(segs) else None
+                    if (st.get("caption_carry") and nxt is not None and g.out_len < 2.8 and nxt.kind == "body"
+                            and nxt.layout == "single" and not nxt.caption and not nxt.chapter
+                            and nxt.clip.time.date() == g.clip.time.date() and nxt.trans[0] == "dissolve"):
+                        # like the reference vlogs: the caption stays on across the cut
+                        g.overlays.append((p, 0.25, g.out_len + g.handle, "in"))
+                        nxt.overlays.append((p, 0.0, max(0.6, min(nxt.out_len - 0.2, 3.8 - g.out_len)), "out"))
+                    else:
+                        g.overlays.append((p, 0.25, g.out_len - 0.2, True))
+            if (fun and g.kind == "body" and not g.caption and g.punch is None and g.out_len > 2.5
+                    and fun_rng.random() < 0.55):
+                kind = str(fun_rng.choice(["hearts", "notes", "flowers", "bubble", "sparkles"]))
+                sp = fx.sticker(os.path.join(wd, f"stk2_{i}.png"), W, H, st, kind, fun_rng)
+                _pop_in(g, sp, 0.5, g.out_len - 0.15, "sparkle" if kind in ("sparkles", "bubble") else None)
+            if fun and g.kind in ("title", "ending"):
+                for j, kind in enumerate(("hearts", "sparkles")):
+                    near = (W * (0.24 if j == 0 else 0.76), H * (0.3 if j == 0 else 0.68))
+                    sp = fx.sticker(os.path.join(wd, f"deco_{i}_{j}.png"), W, H, st, kind, fun_rng, near=near)
+                    _pop_in(g, sp, 0.55 + 0.25 * j, g.out_len - 0.15)
             if fun and g.punch is not None and g.punch + 0.6 < g.out_len:
                 kind = "lol" if fun_rng.random() < 0.7 else "wow"
                 sp = fx.sticker(os.path.join(wd, f"lol_{i}.png"), W, H, st, kind, fun_rng)
                 _pop_in(g, sp, g.punch + 0.05, min(g.out_len - 0.05, g.punch + 1.6), "boing")
+            if (not fun and emph_left and g.punch is not None and g.punch + 0.8 < g.out_len
+                    and not any(os.path.basename(o[0]).startswith("auto_") for o in g.overlays)):
+                from .moments import EMPH
+                words = [x for x in EMPH.get(st.get("moments_tone", "family"), EMPH["family"])
+                         if x not in emph_used] or EMPH["family"]
+                wtxt = str(fun_rng.choice(words))
+                emph_used.add(wtxt)
+                ep = text.emphasis(os.path.join(wd, f"emph_{i}.png"), W, H, st, wtxt, fun_rng)
+                _pop_in(g, ep, g.punch + 0.05, min(g.out_len - 0.05, g.punch + 1.35), "pop")
+                emph_left -= 1
             if g.kind == "ending":
                 long_ = chapter_unit(clips) == "month"
                 l1 = ending_text or (st.get("ending_text_long", "함께라서 행복했던 시간들") if long_
@@ -1144,20 +1190,40 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
 
         # ---- music + final mix
         _log(progress, 0.9, "배경음악 만드는 중")
-        bgm, bpm2, mlabel = music.prepare(mchoice, total_len, wd, seed=seed, bgm_dir=bgm_dir)
+        mplay = mchoice
+        if st.get("song_change") and total_len > 100 and isinstance(mchoice, str) and os.path.isabs(mchoice):
+            try:      # long video + a song from the 음악 folder: change song every minute or so, at a cut
+                from . import musiclib
+                folder = next((f for p_, f, _c in musiclib.tracks() if p_ == mchoice), None)
+                if folder:
+                    items = musiclib.playlist(np.random.default_rng([seed, 53]), mchoice, folder=folder,
+                                              length=total_len)
+                    cuts = np.cumsum([g.out_len for g in segs])
+                    t, snapped = 0.0, []
+                    for k, (p_, secs) in enumerate(items):
+                        if k < len(items) - 1:
+                            end = float(cuts[np.argmin(np.abs(cuts - (t + secs)))])
+                            secs = max(20.0, end - t)
+                        snapped.append((p_, secs))
+                        t += secs
+                    mplay = snapped
+            except Exception as e:
+                _log(progress, 0.9, f"곡 바꾸기 건너뜀 ({e})")
+        bgm, bpm2, mlabel = music.prepare(mplay, total_len, wd, seed=seed, bgm_dir=bgm_dir)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
         _log(progress, 0.95, "소리 섞고 마무리하는 중")
         mv = st["music_volume"]
+        lufs = float(st.get("loudness", -14))
         if bgm:
             fc = ("[0:a]aresample=48000,asplit=2[orig][sc];"
                   f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={mv}[m];"
                   f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=8:attack=40:release=700:makeup=1[md];"
                   "[orig][md]amix=inputs=2:normalize=0:duration=first,"
-                  "loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11[a]")
             ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
         else:
-            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", "loudnorm=I=-14:TP=-1.5",
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"loudnorm=I={lufs}:TP=-1.5",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
 
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,

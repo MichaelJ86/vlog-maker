@@ -14,6 +14,19 @@ from .paths import BASE
 LIB_DIR = os.path.join(BASE, "음악")
 EXT = {".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac"}
 
+
+def lib_dir():
+    """The 음악 folder: next to the program, or one level up (F:\\브이로그메이커\\음악 when the
+    program sits in F:\\브이로그메이커\\브이로그메이커). The one holding songs wins."""
+    cands = [LIB_DIR, os.path.join(os.path.dirname(BASE), "음악")]
+    for d in cands:
+        if os.path.isdir(d):
+            for _dp, _dns, fns in os.walk(d):
+                if any(os.path.splitext(f)[1].lower() in EXT for f in fns):
+                    return d
+    return LIB_DIR
+
+
 CATS = {
     "calm": ("잔잔", "calm", "chill", "lofi", "로파이", "편안", "relax"),
     "upbeat": ("신나", "신남", "upbeat", "happy", "funk", "밝은", "경쾌", "energetic"),
@@ -40,16 +53,17 @@ def _cats_of(rel):
 
 def tracks():
     """[(path, folder name, {categories})] — rescanned when the folder changes."""
-    if not os.path.isdir(LIB_DIR):
+    root = lib_dir()
+    if not os.path.isdir(root):
         return []
-    key = []
-    for dp, dns, fns in os.walk(LIB_DIR):
+    key = [root]
+    for dp, dns, fns in os.walk(root):
         key.append((dp, os.path.getmtime(dp), len(fns)))
     key = tuple(key)
     if _cache["key"] != key:
         out = []
-        for dp, _dns, fns in os.walk(LIB_DIR):
-            rel_dir = os.path.relpath(dp, LIB_DIR)
+        for dp, _dns, fns in os.walk(root):
+            rel_dir = os.path.relpath(dp, root)
             folder = "" if rel_dir == "." else rel_dir.split(os.sep)[0]
             for f in sorted(fns):
                 if os.path.splitext(f)[1].lower() in EXT:
@@ -78,6 +92,29 @@ def duration(path):
         except Exception:
             _dur[path] = 0.0
     return _dur[path]
+
+
+def playlist(rng, first, cats=None, folder=None, length=0.0, per=(55.0, 85.0)):
+    """Songs for a long video: the first one, then others of the same taste, each playing
+    about 55-85 s (YouTube vlogs change song every minute or so). [(path, seconds)]."""
+    pool = [p for p, f, c in tracks() if p != first and
+            ((folder and f == folder) or (not folder and cats and (c & set(cats))))]
+    order = [pool[i] for i in rng.permutation(len(pool))] if pool else []
+    out, t, k = [], 0.0, 0
+    cur = first
+    while t < length - 1:
+        d = duration(cur) or 120.0
+        left = length - t
+        play = min(d - 1.0, float(rng.uniform(*per)))
+        if left - play < 25 or not order:      # last song: let it run to the end
+            play = left
+        out.append((cur, play))
+        t += play
+        if not order:
+            break
+        cur = order[k % len(order)]
+        k += 1
+    return out
 
 
 def pick(rng, cats=None, folder=None, length=None):

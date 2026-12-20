@@ -202,7 +202,7 @@ def _star(d, cx, cy, r, fill, points=4, inner=0.38):
 
 def sticker(path, W, H, st, kind, rng, near=None):
     """Full-frame transparent PNG with a little hand-made sticker.
-    kind: hearts | sparkles | lol (ㅋㅋㅋ) | wow (!!) | blush"""
+    kind: hearts | sparkles | notes | flowers | bubble | lol (ㅋㅋㅋ) | wow (!!) | blush"""
     s = min(W, H) / 1080.0
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -232,6 +232,49 @@ def sticker(path, W, H, st, kind, rng, near=None):
             for j in range(3):
                 x0 = cx + k * 60 * s - 20 * s + j * 16 * s
                 d.line([(x0, cy - 8 * s), (x0 - 8 * s, cy + 8 * s)], fill=(255, 255, 255, 200), width=max(2, int(4 * s)))
+    elif kind == "notes":            # bouncing music notes
+        for k in range(2):
+            x, y = cx + (k - 0.5) * 90 * s, cy + (k * -36 + 18) * s
+            col = pink if k == 0 else yellow
+            for dd, c in ((ds, (0, 0, 0, 80)), (d, None)):
+                o = 3 * s if dd is ds else 0
+                for wpad, cc in (((6 * s), white), (0, col)):
+                    if dd is ds and wpad == 0:
+                        continue
+                    fill = c if dd is ds else cc
+                    dd.ellipse([x - 24 * s - wpad + o, y - 17 * s - wpad + o, x + 24 * s + wpad + o, y + 17 * s + wpad + o], fill=fill)
+                    dd.rectangle([x + 16 * s - wpad + o, y - 86 * s - wpad + o, x + 25 * s + wpad + o, y + o], fill=fill)
+                    dd.polygon([(x + 16 * s + o, y - 86 * s - wpad + o), (x + 58 * s + wpad + o, y - 56 * s + o),
+                                (x + 52 * s + wpad + o, y - 44 * s + wpad + o), (x + 25 * s + o, y - 62 * s + o)], fill=fill)
+    elif kind == "flowers":
+        for k in range(3):
+            r = (30 - k * 7) * s
+            x, y = cx + (k - 1) * 78 * s, cy + rng.uniform(-30, 30) * s
+            petal = [(255, 160, 190, 255), (255, 214, 92, 255), (170, 210, 255, 255)][k]
+            for j in range(5):
+                a = 2 * np.pi * j / 5 + k
+                px, py = x + r * 1.05 * np.cos(a), y + r * 1.05 * np.sin(a)
+                ds.ellipse([px - r + 3 * s, py - r + 5 * s, px + r + 3 * s, py + r + 5 * s], fill=(0, 0, 0, 60))
+                d.ellipse([px - r - 4 * s, py - r - 4 * s, px + r + 4 * s, py + r + 4 * s], fill=white)
+            for j in range(5):
+                a = 2 * np.pi * j / 5 + k
+                px, py = x + r * 1.05 * np.cos(a), y + r * 1.05 * np.sin(a)
+                d.ellipse([px - r, py - r, px + r, py + r], fill=petal)
+            d.ellipse([x - r * 0.7, y - r * 0.7, x + r * 0.7, y + r * 0.7], fill=(255, 236, 150, 255))
+    elif kind == "bubble":           # little speech bubble: 귀요미 / 히히 / 짱!
+        word = str(rng.choice(["귀요미", "히히", "짱!", "최고!", "헤헤", "뿌잉", "사랑해"]))
+        f = text.font(st.get("font_sticker", st["font_caption"]), int(64 * s))
+        tw = d.textlength(word, font=f)
+        bw, bh = tw + 70 * s, 110 * s
+        x0, y0 = cx - bw / 2, cy - bh / 2
+        tail_x = cx + (-1 if cx > W / 2 else 1) * bw * 0.25
+        tail = [(tail_x - 18 * s, y0 + bh - 6 * s), (tail_x + 18 * s, y0 + bh - 6 * s), (tail_x - (cx - W / 2) * 0.06, y0 + bh + 40 * s)]
+        ds.rounded_rectangle([x0 + 4 * s, y0 + 8 * s, x0 + bw + 4 * s, y0 + bh + 8 * s], radius=int(bh / 2), fill=(0, 0, 0, 80))
+        d.rounded_rectangle([x0, y0, x0 + bw, y0 + bh], radius=int(bh / 2), fill=white,
+                            outline=pink, width=max(3, int(6 * s)))
+        d.polygon(tail, fill=white)
+        d.line([tail[0], tail[2], tail[1]], fill=pink, width=max(3, int(6 * s)))
+        d.text((cx, cy + 2 * s), word, font=f, anchor="mm", fill=(255, 111, 156, 255))
     else:
         word = "ㅋㅋㅋ" if kind == "lol" else "!!"
         f = text.font(st.get("font_sticker", st["font_caption"]), int((96 if kind == "lol" else 120) * s))

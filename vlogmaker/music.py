@@ -763,6 +763,8 @@ def prepare(choice, duration, workdir, seed=0, bgm_dir=None):
     """Return (audio_path, bpm, label) for a mood name, a music file, or "none"."""
     if not choice or choice == "none":
         return None, 90.0, "배경음악 없음"
+    if isinstance(choice, (list, tuple)):       # several songs, one after another
+        return prepare_playlist(choice, duration, workdir)
     if choice in MOODS:
         out = os.path.join(workdir, f"bgm_{choice}_{seed}.wav")
         st, bpm = generate(choice, duration, seed=seed)
@@ -779,6 +781,33 @@ def prepare(choice, duration, workdir, seed=0, bgm_dir=None):
              "-af", f"afade=t=in:d=0.5,afade=t=out:st={max(0, duration - 3):.2f}:d=3",
              "-ar", str(SR), "-ac", "2", out])
     return out, bpm, os.path.basename(path)
+
+
+def prepare_playlist(items, duration, workdir, xf=2.5):
+    """[(path, seconds)] -> one track; each song fades into the next over `xf` seconds."""
+    if len(items) == 1:
+        return prepare(items[0][0], duration, workdir)
+    parts = []
+    for k, (path, secs) in enumerate(items):
+        last = k == len(items) - 1
+        L = max(4.0, duration + 0.5 - sum(s for _p, s in items[:-1])) if last else secs + xf
+        out = os.path.join(workdir, f"bgm_part{k}.wav")
+        fade = f"afade=t=out:st={max(0, L - 3):.2f}:d=3" if last else f"afade=t=out:st={L - xf:.2f}:d={xf}"
+        ffm.run(["-stream_loop", "-1", "-i", path, "-t", f"{L:.2f}", "-af",
+                 ("afade=t=in:d=0.5," if k == 0 else "") + fade, "-ar", str(SR), "-ac", "2", out])
+        parts.append(out)
+    args = []
+    for f in parts:
+        args += ["-i", f]
+    fc, cur = [], "0:a"
+    for j in range(1, len(parts)):
+        fc.append(f"[{cur}][{j}:a]acrossfade=d={xf}:c1=tri:c2=tri[m{j}]")
+        cur = f"m{j}"
+    out = os.path.join(workdir, "bgm_user.wav")
+    ffm.run(args + ["-filter_complex", ";".join(fc), "-map", f"[{cur}]", "-t", f"{duration + 0.5:.2f}", out])
+    bpm = estimate_bpm(items[0][0])
+    names = " → ".join(os.path.splitext(os.path.basename(p))[0] for p, _s in items)
+    return out, bpm, names
 
 
 def list_user_music(bgm_dir):
