@@ -1,6 +1,6 @@
 """Style presets live as JSON files in the `styles` folder.
 
-Copy `주영취향.json`, rename it and change the numbers to make a new style;
+Copy `엄마취향.json`, rename it and change the numbers to make a new style;
 it shows up in the app automatically.
 """
 import json
@@ -30,7 +30,11 @@ def list_styles():
     return sorted(os.path.splitext(f)[0] for f in os.listdir(STYLE_DIR) if f.endswith(".json"))
 
 
+ALIASES = {"주영취향": "엄마취향"}   # old names keep working
+
+
 def load(name):
+    name = ALIASES.get(name, name)
     path = name if name.endswith(".json") and os.path.exists(name) else os.path.join(STYLE_DIR, name + ".json")
     st = dict(DEFAULTS)
     if os.path.exists(path):

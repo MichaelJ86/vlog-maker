@@ -17,7 +17,7 @@ def main():
     ap.add_argument("-o", "--out", default=None, help="결과 파일 (기본: 결과물/브이로그_날짜.mp4)")
     ap.add_argument("-t", "--title", default=None, help="제목 (줄바꿈은 \\n)")
     ap.add_argument("--subtitle", default=None, help="제목 아래 작은 글씨 (기본: 촬영 날짜)")
-    ap.add_argument("-s", "--style", default="주영취향", help="스타일: " + ", ".join(styles.list_styles()))
+    ap.add_argument("-s", "--style", default="엄마취향", help="스타일: " + ", ".join(styles.list_styles()))
     ap.add_argument("-m", "--music", default="auto",
                     help="배경음악: auto, none, " + ", ".join(music.MOODS) + " 또는 음악 파일 경로")
     ap.add_argument("--aspect", default="auto", help="auto / 9:16 / 16:9 / 1:1")

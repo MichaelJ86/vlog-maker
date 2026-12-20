@@ -272,7 +272,7 @@ class Main(QMainWindow):
         f2 = QVBoxLayout(g2)
         self.style = QComboBox()
         self.style.addItems(styles.list_styles())
-        i = self.style.findText("주영취향")
+        i = self.style.findText("엄마취향")
         if i >= 0:
             self.style.setCurrentIndex(i)
         self.style_desc = QLabel()

@@ -154,13 +154,25 @@ def caption(path, w, h, st, text):
         lines.append(cur)
     lh = int(big.size * 1.25)
     y0 = h - int(h * st.get("caption_bottom", 0.13)) - (len(lines) - 1) * lh
+    box = st.get("caption_box")
+    if box:      # sticker-like rounded box behind the words
+        widest = max(sum(d.textlength(p, font=big if e else base) for p, e in ln) for ln in lines)
+        pad_x, pad_y = int(34 * s), int(20 * s)
+        top = y0 - big.size - pad_y + int(big.size * 0.12)
+        bot = y0 + (len(lines) - 1) * lh + pad_y + int(big.size * 0.18)
+        rect = [w / 2 - widest / 2 - pad_x, top, w / 2 + widest / 2 + pad_x, bot]
+        ImageDraw.Draw(c.shadow).rounded_rectangle([rect[0] + 4 * s, rect[1] + 8 * s, rect[2] + 4 * s, rect[3] + 8 * s],
+                                                   radius=int(30 * s), fill=(0, 0, 0, 70))
+        ImageDraw.Draw(c.img).rounded_rectangle(rect, radius=int(30 * s), fill=_rgba(box, 240),
+                                                outline=_rgba(st.get("caption_box_line", box)),
+                                                width=max(2, int(5 * s)))
     for i, ln in enumerate(lines):
         total = sum(d.textlength(p, font=big if e else base) for p, e in ln)
         x = (w - total) / 2
         for p, e in ln:
             f = big if e else base
             c.text((x, y0 + i * lh), p, f, st["accent"] if e else st["caption_color"],
-                   anchor="ls", shadow=0.75, stroke=max(1, int(2 * s)) if st.get("caption_outline") else 0)
+                   anchor="ls", shadow=0 if box else 0.75, stroke=max(1, int(2 * s)) if st.get("caption_outline") else 0)
             x += d.textlength(p, font=f)
     return c.save(path)
 

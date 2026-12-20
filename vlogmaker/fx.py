@@ -40,11 +40,52 @@ def _pop():
     return 0.18 * x
 
 
+def _boing():
+    n = int(0.42 * SR)
+    t = np.arange(n) / SR
+    f = 180 + 260 * np.exp(-t * 7) * (1 + 0.35 * np.sin(2 * np.pi * 13 * t))
+    x = np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 7.5)
+    x[: int(0.004 * SR)] *= np.linspace(0, 1, int(0.004 * SR))
+    return 0.22 * x
+
+
+def _sparkle():
+    n = int(0.5 * SR)
+    t = np.arange(n) / SR
+    x = np.zeros(n)
+    for k, fr in enumerate((2093, 2637, 3136, 4186)):       # quick bright arpeggio
+        i = int(k * 0.045 * SR)
+        tt = t[: n - i]
+        x[i:] += np.sin(2 * np.pi * fr * tt) * np.exp(-tt * 14) * 0.5
+    x[: int(0.003 * SR)] *= np.linspace(0, 1, int(0.003 * SR))
+    return 0.07 * x
+
+
+def _whoosh():
+    n = int(0.35 * SR)
+    rng = np.random.default_rng(5)
+    x = rng.normal(0, 1, n)
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(n, 1 / SR)
+    X *= np.exp(-((np.log(f + 1) - np.log(1800)) ** 2) / 0.6)
+    x = np.fft.irfft(X, n)
+    env = np.sin(np.linspace(0, np.pi, n)) ** 2
+    x = x * env
+    return 0.16 * x / (np.abs(x).max() + 1e-9)
+
+
+_LIB = None
+
+
 def sfx_track(path, length, events):
-    """Write a stereo wav of `length` seconds with ('shutter'|'pop', time) events."""
+    """Write a stereo wav of `length` seconds with (name, time) events:
+    shutter, pop, boing, sparkle, whoosh."""
+    global _LIB
     n = int(length * SR) + 1
     out = np.zeros(n)
-    lib = dict(shutter=_shutter(), pop=_pop())
+    if _LIB is None:
+        _LIB = dict(shutter=_shutter(), pop=_pop(), boing=_boing(), sparkle=_sparkle(), whoosh=_whoosh())
+    lib = _LIB
     for name, t in events:
         s = lib[name]
         i = int(t * SR)
@@ -137,3 +178,95 @@ def time_chip(path, W, H, st, label):
 def ampm(tm):
     h = tm.hour
     return f"{'오전' if h < 12 else '오후'} {h % 12 or 12}:{tm.minute:02d}"
+
+
+# ------------------------------------------------------------------ cute stickers (아들자랑)
+def _heart(d, cx, cy, r, fill):
+    pts = []
+    for k in range(64):
+        a = 2 * np.pi * k / 64
+        x = 16 * np.sin(a) ** 3
+        y = 13 * np.cos(a) - 5 * np.cos(2 * a) - 2 * np.cos(3 * a) - np.cos(4 * a)
+        pts.append((cx + x * r / 16, cy - y * r / 16))
+    d.polygon(pts, fill=fill)
+
+
+def _star(d, cx, cy, r, fill, points=4, inner=0.38):
+    pts = []
+    for k in range(points * 2):
+        a = np.pi * k / points - np.pi / 2
+        rr = r if k % 2 == 0 else r * inner
+        pts.append((cx + rr * np.cos(a), cy + rr * np.sin(a)))
+    d.polygon(pts, fill=fill)
+
+
+def sticker(path, W, H, st, kind, rng, near=None):
+    """Full-frame transparent PNG with a little hand-made sticker.
+    kind: hearts | sparkles | lol (ㅋㅋㅋ) | wow (!!) | blush"""
+    s = min(W, H) / 1080.0
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d, ds = ImageDraw.Draw(img), ImageDraw.Draw(sh)
+    pink, yellow, white = (255, 128, 170, 255), (255, 214, 92, 255), (255, 255, 255, 255)
+    if near is None:
+        side = rng.choice([-1, 1])
+        near = (W / 2 + side * W * rng.uniform(0.22, 0.32), H * rng.uniform(0.18, 0.3))
+    cx, cy = near
+    if kind == "hearts":
+        for k in range(3):
+            r = (42 - k * 10) * s
+            x, y = cx + (k - 1) * 70 * s, cy - abs(k - 1) * 40 * s + k * 10 * s
+            _heart(ds, x + 3 * s, y + 5 * s, r, (0, 0, 0, 90))
+            _heart(d, x, y, r + 5 * s, white)
+            _heart(d, x, y, r, pink)
+    elif kind == "sparkles":
+        for k in range(3):
+            r = (46 - k * 12) * s
+            x, y = cx + rng.uniform(-80, 80) * s, cy + rng.uniform(-60, 60) * s
+            _star(ds, x + 3 * s, y + 5 * s, r, (0, 0, 0, 80))
+            _star(d, x, y, r, yellow if k % 2 == 0 else white)
+    elif kind == "blush":
+        for k in (-1, 1):
+            d.ellipse([cx + k * 60 * s - 34 * s, cy - 16 * s, cx + k * 60 * s + 34 * s, cy + 16 * s],
+                      fill=(255, 120, 150, 150))
+            for j in range(3):
+                x0 = cx + k * 60 * s - 20 * s + j * 16 * s
+                d.line([(x0, cy - 8 * s), (x0 - 8 * s, cy + 8 * s)], fill=(255, 255, 255, 200), width=max(2, int(4 * s)))
+    else:
+        word = "ㅋㅋㅋ" if kind == "lol" else "!!"
+        f = text.font(st.get("font_sticker", st["font_caption"]), int((96 if kind == "lol" else 120) * s))
+        ang = rng.uniform(-12, 12)
+        tmp = Image.new("RGBA", (int(520 * s), int(260 * s)), (0, 0, 0, 0))
+        td = ImageDraw.Draw(tmp)
+        td.text((tmp.width / 2, tmp.height / 2), word, font=f, anchor="mm",
+                fill=yellow if kind == "lol" else pink, stroke_width=max(3, int(9 * s)), stroke_fill=white)
+        tmp = tmp.rotate(ang, expand=True, resample=Image.BICUBIC)
+        sh.paste((0, 0, 0, 90), (int(cx - tmp.width / 2 + 4 * s), int(cy - tmp.height / 2 + 6 * s)), tmp)
+        img.alpha_composite(tmp, (int(cx - tmp.width / 2), int(cy - tmp.height / 2)))
+    sh = sh.filter(ImageFilter.GaussianBlur(max(2, int(4 * s))))
+    out = Image.alpha_composite(sh, img)
+    out.save(path)
+    return path
+
+
+def pop_frames(png, cx=None, cy=None):
+    """Scaled copies of a full-frame overlay for a bouncy 'pop-in' (0.6 -> 1.12 -> 0.96 -> 1)."""
+    im = Image.open(png).convert("RGBA")
+    bb = im.getbbox()
+    if not bb:
+        return [png]
+    if cx is None:
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+    part = im.crop(bb)
+    out = []
+    for k, z in enumerate((0.55, 1.13, 0.95)):
+        w, h = max(1, int(part.width * z)), max(1, int(part.height * z))
+        p = part.resize((w, h), Image.BICUBIC)
+        canvas = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        x = int(cx - (cx - bb[0]) * z)
+        y = int(cy - (cy - bb[1]) * z)
+        canvas.paste(p, (x, y), p)
+        fp = png[:-4] + f"_pop{k}.png"
+        canvas.save(fp)
+        out.append(fp)
+    return out + [png]

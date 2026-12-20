@@ -111,6 +111,18 @@ def apply(progress=None):
                     shutil.copy2(os.path.join(dp, fn), d)
         else:
             shutil.copy2(src, dst)
+    # files the new version no longer has (e.g. a renamed style)
+    try:
+        with open(os.path.join(BASE, "removed.txt"), encoding="utf-8") as f:
+            for ln in f:
+                rel = ln.strip().replace("\\", "/")
+                if not rel or rel.startswith(("/", "..")) or ".." in rel.split("/"):
+                    continue
+                fp = os.path.join(BASE, *rel.split("/"))
+                if os.path.isfile(fp):
+                    os.remove(fp)
+    except OSError:
+        pass
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         os.remove(zpath)

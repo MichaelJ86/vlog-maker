@@ -60,6 +60,25 @@ MOOD = {
              "이런 시간이 *오래* 기억에 남겠지", "천천히, *우리답게*", "오늘도 *별일 없이* 행복"],
     "night_calm": ["오늘 하루도 *수고했어*", "*포근한* 밤", "꿈나라 가기 *직전*"],
 }
+# 아들자랑: cute / funny / proud-parent tone
+SON_MOOD = {
+    "laugh": ["웃음 *자동재생* 중", "이 웃음 *실화*냐", "우리 집 *개그맨*", "빵 터짐 *주의*", "웃음소리 *1등*"],
+    "action": ["에너지 *200%*", "*출동*!", "멈추지 않는 *귀요미*", "오늘도 *풀파워*", "체력 *무한 충전*"],
+    "closeup": ["귀여움 *주의*", "*심쿵* 3초 전", "이 볼살 *실화*?", "표정 *부자*", "*킹*받게 귀여워",
+                "얼굴에 *귀여움* 묻었어"],
+    "crowd": ["*인기* 폭발", "모두의 *아이돌*", "가족들 *시선 집중*"],
+    "calm": ["오늘도 *귀여움* 업데이트", "우리 집 *보물* 1호", "*존재*가 귀여움", "보고만 있어도 *흐뭇*",
+             "사랑 *듬뿍* 받는 중", "이 구역 *귀요미*", "오늘의 *주인공*"],
+    "night_calm": ["꿈나라 *출발* 3초 전", "졸려도 *귀여움*", "자기 싫은 *밤*"],
+}
+SON_TIME = {
+    "dawn": ["벌써 *기상*?!"],
+    "morning": ["*기상*! 오늘도 귀여움 출근", "굿모닝 *귀요미*", "아침부터 *신남*"],
+    "noon": ["오후의 *개구쟁이*", "낮잠은 *거부*합니다"],
+    "evening": ["저녁에도 *쌩쌩*", "저녁 먹고 *2차 놀이*"],
+    "night": ["자기 싫은 *밤*", "밤에도 *귀여움* 풀가동"],
+}
+
 WORDS = [   # (words heard, line)
     (("맛있", "냠냠", "먹자", "먹어"), ["한 입 먹고 *감탄*", "*먹방* 타임", "맛있는 건 *같이* 먹어야 제맛"]),
     (("선물", "열어"), ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*"]),
@@ -100,8 +119,10 @@ def _window(c, key, s, e, step):
     return m[i0:i1] if i0 < len(m) else None
 
 
-def add(segs, rng, step, heard=None, every=16.0):
+def add(segs, rng, step, heard=None, every=16.0, tone="family"):
     """Give some body shots a caption. `heard`: {clip path: [(start, end, text)]}."""
+    mood_bank = SON_MOOD if tone == "son" else MOOD
+    time_bank = SON_TIME if tone == "son" else TIME
     used_lines = set()
     out = 0
 
@@ -116,6 +137,8 @@ def add(segs, rng, step, heard=None, every=16.0):
     body = [g for g in segs if g.kind == "body"]
     total = sum(g.out_len for g in body)
     want = max(2, int(total / every))
+    if tone == "son":         # reels: the very first shot gets a line too
+        every = max(3.0, every)
     last_t, t = -99.0, 0.0
     seen_day = set()
     for g in segs:
@@ -143,7 +166,8 @@ def add(segs, rng, step, heard=None, every=16.0):
             elif d.weekday() in WEEKDAY and rng.random() < 0.4:
                 line = pick(WEEKDAY[d.weekday()])
             if not line:
-                line = pick(TIME[_tod(c.time.hour)] + SEASON[_season(c.time.month)])
+                line = pick(time_bank[_tod(c.time.hour)] +
+                            ([] if tone == "son" else SEASON[_season(c.time.month)]))
         elif t0 - last_t >= every * 0.8:
             said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
                             if x[1] > g.start and x[0] < g.start + g.src_len)
@@ -168,7 +192,7 @@ def add(segs, rng, step, heard=None, every=16.0):
                     kind = "closeup"
                 else:
                     kind = "night_calm" if night else "calm"
-                line = pick(MOOD[kind]) or pick(MOOD["calm"])
+                line = pick(mood_bank[kind]) or pick(mood_bank["calm"])
         if line:
             g.caption = line
             g.auto_caption = True
