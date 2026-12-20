@@ -1,0 +1,1090 @@
+"""The automatic editor: clips in -> finished vlog out.
+
+Pipeline
+  1. read every clip (time taken, orientation, slow-motion, ...)
+  2. score every moment (sharpness, motion, voices, brightness)
+  3. pick the best moments, sized to the music's beat
+  4. build the story: teaser -> title -> day chapters -> ending -> bonus clip
+  5. render each piece (colour grade, grain, push-in, text) and join them
+  6. add background music that ducks under voices, normalise loudness
+"""
+import datetime as dt
+import json
+import os
+import random
+import shutil
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+
+from . import analyze, ffm, fx, music, orient, styles, text
+from .paths import WORK_DIR
+
+FPS = 30
+CUT = 1.0 / FPS   # a "cut" is a one-frame cross-fade so every join uses the same machinery
+WEEK_KO = ["월", "화", "수", "목", "금", "토", "일"]
+WEEK_EN = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+MONTH_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+class Seg:
+    def __init__(self, clip, start, out_len, kind="body", speed=1.0):
+        self.clip = clip
+        self.start = float(start)
+        self.out_len = float(out_len)
+        self.speed = speed            # 0.5 = slow motion
+        self.kind = kind              # teaser | title | body | ending | cookie
+        self.overlays = []            # (png, t0, t1, fade)
+        self.fade_in = None           # (color, seconds)
+        self.fade_out = None
+        self.orig_volume = 1.0
+        self.zoom = 0.0               # push-in amount over the segment (+in / -out)
+        self.trans = ("dissolve", 0.35)  # how this shot comes in: cut | dissolve | fadewhite | fadeblack
+        self.handle = 0.0             # extra seconds rendered at the end for the next transition
+        self.layout = "single"        # single | collage | card | split
+        self.cells = []               # collage: [(clip, start)]
+        self.step = 0.3               # collage: delay between cells appearing
+        self.clip2 = None             # split screen: second clip
+        self.start2 = 0.0
+        self.card_text = ("", "")     # polaroid caption
+        self.punch = None             # seconds into the shot where a quick punch-in happens
+        self.split_exit = None        # split screen ends by zooming into pane 0 (top/left) or 1
+        self.blend = False            # smooth slow motion for normal-speed footage
+        self.chip = None              # time sticker text
+        self.chapter = False
+        self.caption = None
+
+    @property
+    def src_len(self):
+        return self.out_len * self.speed
+
+    def to_dict(self):
+        return dict(kind=self.kind, clip=self.clip.name, start=round(self.start, 2),
+                    length=round(self.out_len, 2), speed=self.speed, caption=self.caption,
+                    chapter=self.chapter, layout=self.layout,
+                    trans=list(self.trans) if self.trans else None,
+                    clip2=self.clip2.name if self.clip2 else None,
+                    punch=self.punch, slowmo=self.blend)
+
+
+FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
+           "-pix_fmt", "yuv420p"]
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _log(progress, frac, msg):
+    if progress:
+        progress(frac, msg)
+    else:
+        print(f"[{frac*100:5.1f}%] {time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+def read_captions(path):
+    """`자막.txt`: one line per clip -> `파일이름 | 자막` (use *별표* to emphasise)."""
+    caps = {}
+    if not path or not os.path.exists(path):
+        return caps
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "|" not in line:
+                continue
+            k, v = line.split("|", 1)
+            if v.strip():
+                caps[os.path.splitext(k.strip())[0]] = v.strip()
+    return caps
+
+
+def write_caption_template(path, clips):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("# 클립마다 자막을 적어주세요. 형식:  파일이름 | 자막\n")
+        f.write("# *별표*로 감싼 말은 크고 예쁜 색으로 강조돼요. 비워두면 자막 없이 만들어요.\n")
+        f.write("# 줄바꿈은 \\n 으로 적어요.  예) 20251225_075036 | 산타 할아버지 *다녀가셨다!*\n\n")
+        for c in clips:
+            f.write(f"{c.name} | \n")
+
+
+# --------------------------------------------------------------------- planning
+
+def _choose_canvas(clips, aspect):
+    if aspect in ("9:16", "vertical", "세로"):
+        return 1080, 1920
+    if aspect in ("16:9", "horizontal", "가로"):
+        return 1920, 1080
+    if aspect in ("1:1", "square", "정사각"):
+        return 1080, 1080
+    port = sum(c.duration for c in clips if c.portrait)
+    return (1080, 1920) if port >= sum(c.duration for c in clips) / 2 else (1920, 1080)
+
+
+def _pick_windows(clip, length, k, used, min_score=-0.9, gap=0.8):
+    starts, sc = analyze.window_scores(clip, length)
+    sc = sc.copy()
+    out = []
+    for (a, b) in used:
+        sc[(starts + length > a - gap) & (starts < b + gap)] = -99
+    for _ in range(k):
+        if len(sc) == 0:
+            break
+        i = int(np.argmax(sc))
+        if sc[i] < min_score:
+            break
+        s = float(starts[i])
+        out.append((s, sc[i]))
+        sc[(starts + length > s - gap) & (starts < s + length + gap)] = -99
+    return out
+
+
+def _snap_quiet(clip, s, L, used, reach=0.45):
+    """Nudge a shot so it starts and ends in a quieter moment (not mid-word)."""
+    loud = clip.metrics.get("loud") if clip.metrics else None
+    if loud is None or len(loud) < 3:
+        return s
+    best, best_v = s, None
+    for d in np.arange(-reach, reach + 1e-6, analyze.STEP):
+        s2 = s + d
+        if s2 < 0.1 or s2 + L > clip.duration - 0.1:
+            continue
+        if any(s2 + L > a - 0.2 and s2 < b + 0.2 for a, b in used):
+            continue
+        i0 = int(s2 / analyze.STEP)
+        i1 = min(len(loud) - 1, int((s2 + L) / analyze.STEP))
+        v = loud[i0] + loud[i1] + 0.5 * abs(d)
+        if best_v is None or v < best_v:
+            best, best_v = s2, v
+    return float(best)
+
+
+def _clip_character(c):
+    """'talk' (people talking a lot), 'action' (lots of movement) or 'calm'."""
+    m = c.metrics
+    if not m or c.score is None:
+        return "calm"
+    loud = m["loud"]
+    talk = float(np.mean(loud > np.median(loud) + 6)) if len(loud) else 0
+    mot = float(np.percentile(m["motion"], 70)) if len(m["motion"]) else 0
+    if mot > 9 and float(np.median(c.score)) > -0.6:
+        return "action"
+    if talk > 0.3 and c.has_audio:
+        return "talk"
+    return "calm"
+
+
+def _add_slowmo(body, beat):
+    """Slow motion only for the few most dynamic moments (about one per minute), never on talking."""
+    total = sum(g.out_len for g in body)
+    budget = max(1, int(total / 60))
+    cands = []
+    for k, g in enumerate(body):
+        c = g.clip
+        if g.layout != "single" or g.caption or g.chapter or not c.metrics or g.out_len < 4 * beat - 0.01:
+            continue
+        if _clip_character(c) == "talk":
+            continue
+        mot = c.metrics["motion"]
+        i0, i1 = int(g.start / analyze.STEP), int((g.start + g.out_len) / analyze.STEP)
+        if i1 - i0 < 3 or i1 > len(mot):
+            continue
+        m = float(np.mean(mot[i0:i1]))
+        if m < 7 and not c.is_slowmo_source:
+            continue
+        cands.append((m + (6 if c.is_slowmo_source else 0), k))
+    cands.sort(reverse=True)
+    chosen = []
+    for _m, k in cands:
+        if len(chosen) >= budget:
+            break
+        if all(abs(k - j) >= 6 for j in chosen):
+            chosen.append(k)
+    for k in chosen:
+        g = body[k]
+        g.speed = 0.5 if g.clip.is_slowmo_source else 0.6
+        g.blend = not g.clip.is_slowmo_source
+        g.orig_volume = 0.0
+
+
+def _make_splits(body, rng, beat):
+    """Two short clips filmed back-to-back at the same place -> one split-screen shot."""
+    out, last_split, i = [], -9, 0
+    while i < len(body):
+        a = body[i]
+        b = body[i + 1] if i + 1 < len(body) else None
+        ok = (b is not None and a.layout == "single" and b.layout == "single"
+              and a.clip is not b.clip and not b.chapter
+              and not b.caption and a.clip.time.date() == b.clip.time.date()
+              and abs((b.clip.time - a.clip.time).total_seconds()) < 30 * 60
+              and a.clip.duration < 60 and b.clip.duration < 60 and len(out) - last_split >= 4
+              and rng.random() < 0.8)
+        if ok:
+            L = min(max(a.out_len, b.out_len), b.clip.duration - b.start - 0.15,
+                    a.clip.duration - a.start - 0.15)
+            if L >= 2 * beat:
+                a.layout = "split"
+                a.speed, a.blend = 1.0, False
+                a.clip2, a.start2 = b.clip, b.start
+                a.out_len = float(L)
+                a.zoom = 0.0
+                out.append(a)
+                # end by zooming into one pane and carry on with that video full screen
+                room_b = b.clip.duration - (b.start + L) - 0.6
+                room_a = a.clip.duration - (a.start + L) - 0.6
+                nxt = body[i + 2] if i + 2 < len(body) else None
+                if room_b >= 2 * beat or room_a < 2 * beat:
+                    tgt, tclip, tstart, room = 1, b.clip, b.start + L, room_b
+                else:
+                    tgt, tclip, tstart, room = 0, a.clip, a.start + L, room_a
+                a.split_exit = tgt
+                if room >= 2 * beat and not (nxt is not None and nxt.clip is tclip and not nxt.chapter):
+                    cont = Seg(tclip, tstart, min(4, int(room / beat)) * beat, "body")
+                    cont.orig_volume = b.orig_volume
+                    cont.zoom = 0.0
+                    cont.trans = ("dissolve", 0.3)
+                    out.append(cont)
+                last_split = len(out)
+                i += 2
+                continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def _add_punches(body):
+    """A quick punch-in when laughter / cheering bursts out (no more than every 3rd shot)."""
+    last = -9
+    for k, g in enumerate(body):
+        if g.layout != "single" or g.speed != 1 or k - last < 3 or not g.clip.metrics:
+            continue
+        loud = g.clip.metrics["loud"]
+        i0 = int((g.start + 0.7) / analyze.STEP)
+        i1 = int((g.start + g.out_len - 0.9) / analyze.STEP)
+        if i1 - i0 < 2 or i1 > len(loud):
+            continue
+        seg = loud[i0:i1]
+        j = int(np.argmax(seg))
+        base = float(np.median(loud))
+        before = float(loud[max(0, i0 + j - 4):i0 + j].min()) if j > 0 else float(seg[j])
+        if seg[j] > base + 12 and seg[j] - before > 6:
+            g.punch = (i0 + j) * analyze.STEP - g.start - 0.08
+            last = k
+
+
+def _add_time_chips(body, month_mode):
+    """'오후 4:17' stickers when the time of day moves on (or the date, for long periods)."""
+    last = None
+    for g in body:
+        tm = g.clip.time
+        new = last is None or (tm.date() != last.date() if month_mode
+                               else (tm - last).total_seconds() > 3 * 3600)
+        if new:
+            g.chip = f"{tm.month}월 {tm.day}일" if month_mode else fx.ampm(tm)
+            last = tm
+
+
+def chapter_unit(clips):
+    span = (clips[-1].time - clips[0].time).days
+    return "month" if span > 45 else "day"
+
+
+def select_clips(clips, k, rng):
+    """Pick k clips: the best-looking ones, spread evenly over the whole period."""
+    q = {}
+    for c in clips:
+        _, sc = analyze.window_scores(c, 3.0)
+        q[c.path] = float(sc.max()) + float(rng.normal(0, 0.25))  # a little variety per version
+    span = (clips[-1].time - clips[0].time).days
+    if span > 45:
+        key = lambda c: (c.time.year, c.time.month)  # noqa: E731
+    elif span > 10:
+        key = lambda c: c.time.isocalendar()[:2]  # noqa: E731
+    else:
+        key = lambda c: c.time.date()  # noqa: E731
+    groups = {}
+    for c in clips:
+        groups.setdefault(key(c), []).append(c)
+    for g in groups.values():
+        g.sort(key=lambda c: -q[c.path])
+    # share the slots by sqrt(group size); every group gets one if there is room
+    names = sorted(groups)
+    w = np.array([np.sqrt(len(groups[n])) for n in names])
+    if len(names) >= k:
+        best = sorted(names, key=lambda n: -q[groups[n][0].path])[:k]
+        alloc = {n: (1 if n in best else 0) for n in names}
+    else:
+        raw = 1 + (k - len(names)) * w / w.sum()
+        alloc = {n: int(np.floor(r)) for n, r in zip(names, raw)}
+        left = k - sum(alloc.values())
+        for n in sorted(names, key=lambda n: -(raw[names.index(n)] % 1))[:left]:
+            alloc[n] += 1
+    out = []
+    for n in names:
+        out += groups[n][: alloc[n]]
+    out.sort(key=lambda c: (c.time, c.name))
+    return out
+
+
+def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True, date_cards=True):
+    beat = 60.0 / bpm
+    segs = []
+    used = {c.path: [] for c in clips}
+
+    # ---- intro: highlight collage, cells pop in one by one on the beat
+    teaser = []
+    n_cells = 4 if len(clips) >= 2 else 0
+    col_len = max(4.0, 7 * beat)
+    cand = []
+    for c in clips:
+        for s0, sc in _pick_windows(c, col_len, 1, []):
+            cand.append((sc, c, s0))
+    cand.sort(key=lambda x: -x[0])
+    cells, seen = [], set()
+    for sc, c, s0 in cand:
+        if c.path in seen and len(seen) < len(clips):
+            continue
+        seen.add(c.path)
+        cells.append((c, s0))
+        if len(cells) >= n_cells:
+            break
+    if n_cells and len(cells) == n_cells:
+        cells.sort(key=lambda x: rng.random())
+        col = Seg(cells[0][0], cells[0][1], col_len, "teaser")
+        col.layout = "collage"
+        col.cells = cells
+        col.step = beat
+        col.fade_in = ("black", 0.5)
+        col.orig_volume = 0.0
+        teaser.append(col)
+    segs += teaser
+
+    # ---- title shot: calm, sharp moment
+    title_len = max(3.2, st["title_beats"] * beat)
+    best = None
+    teaser_spans = {}
+    for g in teaser:
+        for c0, s0 in g.cells:
+            teaser_spans.setdefault(c0.path, []).append((s0 - 1.0, s0 + g.out_len + 1.0))
+    for c in clips:
+        if c.duration < title_len + 0.5:
+            continue
+        starts, sc = analyze.window_scores(c, title_len)
+        sc = sc.copy()
+        for a, b in teaser_spans.get(c.path, []):
+            sc[(starts + title_len > a) & (starts < b)] -= 50
+        calm = sc - 0.15 * np.interp(starts, c.t, c.metrics["motion"]) / (np.median(c.metrics["motion"]) + 1e-6)
+        i = int(np.argmax(calm))
+        if best is None or calm[i] > best[0]:
+            best = (calm[i], c, float(starts[i]))
+    title_seg = None
+    if best:
+        title_seg = Seg(best[1], best[2], title_len, "title")
+        title_seg.orig_volume = st["teaser_orig_volume"]
+        title_seg.zoom = st["push_in"] * 1.2
+        title_seg.trans = ("dissolve", 0.6)
+        if not teaser:
+            title_seg.fade_in = ("black", 0.8)
+        segs.append(title_seg)
+        used[best[1].path].append((best[2], best[2] + title_len))
+
+    # ---- body: budget per clip, best windows, chronological
+    intro_len = sum(g.out_len for g in segs)
+    body_target = max(10.0, target - intro_len - 7.0)
+    # lots of clips (a whole year...)? keep the best ones, spread over the period
+    avg_shot = float(np.mean(st["cut_beats"])) * beat
+    max_clips = max(3, int(body_target / avg_shot * 0.85))
+    pool = select_clips(clips, max_clips, rng) if len(clips) > max_clips else clips
+    weights = np.array([c.duration ** 0.6 for c in pool])
+    budgets = body_target * weights / weights.sum()
+    body = []
+    for c, budget in zip(pool, budgets):
+        got = 0.0
+        tries = 0
+        kind = _clip_character(c)
+        while got < budget * 0.85 and tries < 12:
+            tries += 1
+            # talking -> let it breathe; lots of action -> quick cuts
+            choices = {"talk": [6, 8, 8], "action": [2, 4, 4, 6]}.get(kind, st["cut_beats"])
+            beats = int(rng.choice(choices))
+            L = beats * beat
+            factor, blend = 1.0, False   # slow motion is added sparingly afterwards
+            src_L = L * factor
+            if src_L > c.duration - 0.4:
+                L = max(beat * 2, (c.duration - 0.4) / factor)
+                src_L = L * factor
+            if src_L <= 0.6:
+                break
+            # every clip gets at least one shot (she filmed it for a reason);
+            # extra shots must be decent
+            w = _pick_windows(c, src_L, 1, used[c.path],
+                              min_score=-4 if got == 0 else -0.6)
+            if not w:
+                break
+            s, sc = w[0]
+            s = _snap_quiet(c, s, src_L, used[c.path])
+            g = Seg(c, s, L, "body", speed=factor)
+            g.blend = blend
+            g.orig_volume = 0.0 if factor < 1 else st["orig_volume"]
+            g.zoom = st["push_in"] * (1 if len(body) % 2 == 0 else -1)
+            used[c.path].append((s, s + src_L))
+            body.append(g)
+            got += L
+    # still short of the target? add the best leftover moments anywhere
+    short = body_target - sum(g.out_len for g in body)
+    guard = 0
+    while short > beat * 3 and guard < 40:
+        guard += 1
+        beats = int(rng.choice(st["cut_beats"]))
+        L = beats * beat
+        best = None
+        for c in pool:
+            if L > c.duration - 0.4:
+                continue
+            w = _pick_windows(c, L, 1, used[c.path], min_score=-1.0)
+            if w and (best is None or w[0][1] > best[0]):
+                best = (w[0][1], c, w[0][0])
+        if not best:
+            break
+        _, c, s0 = best
+        s0 = _snap_quiet(c, s0, L, used[c.path])
+        g = Seg(c, s0, L, "body")
+        g.orig_volume = st["orig_volume"]
+        g.zoom = st["push_in"] * (1 if len(body) % 2 == 0 else -1)
+        used[c.path].append((s0, s0 + L))
+        body.append(g)
+        short -= L
+    body.sort(key=lambda g: (g.clip.time, g.clip.name, g.start))
+
+    # chapters (a new day, or a new month for long periods) and captions
+    month_mode = chapter_unit(clips) == "month"
+    last_day, seen_clip = None, set()
+    for g in body:
+        day = (g.clip.time.year, g.clip.time.month) if month_mode else g.clip.time.date()
+        if day != last_day:
+            g.chapter = True
+            if last_day is not None:
+                g.trans = ("fadewhite", 0.6)
+            last_day = day
+        if g.clip.name not in seen_clip:
+            seen_clip.add(g.clip.name)
+            g.caption = captions.get(g.clip.name)
+    for g in body:
+        if g.trans[0] == "dissolve":
+            g.trans = ("dissolve", float(st.get("dissolve", 0.35)))
+    # zoom: keep one direction through consecutive shots of the same clip
+    for a, b in zip(body, body[1:]):
+        if a.clip is b.clip and a.zoom:
+            b.zoom = a.zoom
+    if use_slowmo and st.get("slowmo"):
+        _add_slowmo(body, beat)
+    body = _make_splits(body, rng, beat)
+    _add_punches(body)
+    if time_chips:
+        _add_time_chips(body, month_mode)
+    # a polaroid "photo" freezes the first moment of every new day / month
+    out_body = []
+    for g in body:
+        if g.chapter and date_cards:
+            card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
+            card.layout = "card"
+            card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
+            card.trans = ("fadewhite", 0.5) if (out_body or segs) else ("cut", CUT)
+            card.orig_volume = 0.0
+            card.zoom = st["push_in"]
+            out_body.append(card)
+            g.chapter = False
+            g.trans = ("dissolve", 0.45)
+        out_body.append(g)
+    body = out_body
+    segs += body
+
+    # ---- ending: a recap collage of moments from the whole video, fade to black
+    end_len = max(5.0, st["ending_beats"] * beat)
+    singles = [g for g in body if g.kind == "body" and g.layout == "single" and g.speed == 1
+               and g.clip.duration >= end_len + 0.3]
+    if len(singles) >= 4:
+        idx = np.linspace(0, len(singles) - 1, 4).round().astype(int)
+        cells = []
+        for i in idx:
+            g = singles[i]
+            cells.append((g.clip, min(g.start, max(0.0, g.clip.duration - end_len - 0.15))))
+        e = Seg(cells[0][0], cells[0][1], end_len, "ending")
+        e.layout = "collage"
+        e.cells = cells
+        e.step = 0.25
+        e.orig_volume = 0.0
+        e.fade_out = ("black", 1.4)
+        e.trans = ("dissolve", 0.8)
+        segs.append(e)
+    else:
+        last_day_clips = [c for c in clips if c.time.date() == clips[-1].time.date()] or clips
+        best = None
+        for c in last_day_clips:
+            w = _pick_windows(c, end_len, 1, used[c.path], min_score=-5)
+            if w and (best is None or w[0][1] > best[0]):
+                best = (w[0][1], c, w[0][0])
+        if best:
+            _, c, s0 = best
+            e = Seg(c, s0, end_len, "ending")
+            e.orig_volume = 0.25
+            e.zoom = -st["push_in"]
+            e.fade_out = ("black", 1.2)
+            e.trans = ("dissolve", 0.8)
+            used[c.path].append((s0, s0 + end_len))
+            segs.append(e)
+
+    # ---- bonus ("쿠키") clip: loudest leftover moment (laughs, cheering)
+    if st.get("cookie"):
+        best = None
+        L = 3.0
+        for c in clips:
+            if not c.has_audio or c.duration < L + 1:
+                continue
+            starts, sc = analyze.window_scores(c, L)
+            loud = np.array([c.metrics["loud"][int(s / analyze.STEP): int((s + L) / analyze.STEP)].mean()
+                             for s in starts])
+            for (a, b) in used[c.path]:
+                loud[(starts + L > a) & (starts < b)] = -99
+            loud += 2.0 * np.minimum(sc, 0)
+            i = int(np.argmax(loud))
+            if best is None or loud[i] > best[0]:
+                best = (loud[i], c, float(starts[i]))
+        if best and best[0] > -60:
+            k = Seg(best[1], best[2], L, "cookie")
+            k.orig_volume = 1.0
+            k.trans = ("fadeblack", 0.6)
+            k.fade_out = ("black", 0.4)
+            segs.append(k)
+    return segs
+
+
+# --------------------------------------------------------------------- rendering
+
+def _exposure_filter(clip):
+    b = float(np.median(clip.metrics["bright"])) if clip.metrics else 120
+    if b >= 100:
+        return ""
+    g = min(1.4, max(1.0, (112 / max(b, 30)) ** 0.55))
+    return f"eq=gamma={g:.3f}:brightness={min(0.05, (100 - b) / 1500):.3f},"
+
+
+def _look(st, clip):
+    look = (_exposure_filter(clip) if clip is not None else "") + st["grade"]
+    if st.get("vignette"):
+        look += ",vignette=angle=PI/5"
+    if st.get("grain"):
+        look += f",noise=alls={int(st['grain'])}:allf=t"
+    return look
+
+
+def _cover(W, H):
+    return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+
+
+def _fit_source(clip, W, H, speed_f="", pad=1.0):
+    """Video chain: one clip -> exactly W x H (blurred fill if orientation differs)."""
+    tp = f"tpad=stop_mode=clone:stop_duration={pad:.2f}"
+    if (clip.portrait and W > H * 1.2) or ((not clip.portrait) and H > W * 1.2):
+        return (f"{speed_f}fps={FPS}:start_time=0,{tp},split=2[a__][b__];"
+                f"[a__]{_cover(W, H)},boxblur=40:2,eq=brightness=-0.06:saturation=0.8[bg__];"
+                f"[b__]scale={W}:{H}:force_original_aspect_ratio=decrease[fg__];"
+                f"[bg__][fg__]overlay=(W-w)/2:(H-h)/2")
+    return f"{speed_f}fps={FPS}:start_time=0,{tp},{_cover(W, H)}"
+
+
+def _render_seg(g, idx, W, H, st, wd, stamp_png):
+    out = os.path.join(wd, f"seg_{idx:03d}.mkv")
+    shot = g.out_len
+    D = shot + g.handle          # rendered length (extra tail is eaten by the next transition)
+    inputs, fc = [], []
+    audio_src = None             # (input index, volume, start offset)
+    if g.layout == "single":
+        inputs += ["-ss", f"{g.start:.3f}", "-t", f"{D * g.speed + 0.05:.3f}", "-i", g.clip.path]
+        sp = ""
+        if g.speed != 1:
+            sp = f"setpts={1 / g.speed:.4f}*PTS,"
+            if g.blend:
+                sp += f"framerate=fps={FPS}:interp_start=32:interp_end=224,"
+        chain = _fit_source(g.clip, W, H, sp, g.handle + 0.6).replace("__", "0")
+        fc.append(f"[0:v]{orient.vf(g.clip)}{chain},{_look(st, g.clip)}[base]")
+        if g.clip.has_audio and g.orig_volume > 0 and g.speed == 1:
+            audio_src = [(0, g.orig_volume)]
+    elif g.layout == "split":
+        inputs += ["-ss", f"{g.start:.3f}", "-t", f"{D + 0.05:.3f}", "-i", g.clip.path,
+                   "-ss", f"{g.start2:.3f}", "-t", f"{D + 0.05:.3f}", "-i", g.clip2.path]
+        gap = max(8, int(min(W, H) * 0.012))
+        if H >= W:   # stacked top / bottom
+            pw, ph = W, (H - gap) // 2
+            pos2 = f"x=0:y='{ph + gap}+{H}*pow(max(0,1-t/0.4),2)'"
+        else:        # side by side
+            pw, ph = (W - gap) // 2, H
+            pos2 = f"x='{pw + gap}+{W}*pow(max(0,1-t/0.4),2)':y=0"
+        pw -= pw % 2
+        ph -= ph % 2
+        fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[bgc]")
+        for k, c in ((0, g.clip), (1, g.clip2)):
+            fc.append(f"[{k}:v]{orient.vf(c)}fps={FPS}:start_time=0,tpad=stop_mode=clone:stop_duration={g.handle + 0.6:.2f},"
+                      f"{_cover(pw, ph)},{_exposure_filter(c)}{st['grade']}[p{k}]")
+        fc.append(f"[bgc][p0]overlay=0:0[s0];[s0][p1]overlay={pos2}:eval=frame[s1]")
+        look = ""
+        if st.get("vignette"):
+            look += "vignette=angle=PI/5,"
+        if st.get("grain"):
+            look += f"noise=alls={int(st['grain'])}:allf=t,"
+        fc.append(f"[s1]{look}null[base]")
+        srcs = []
+        if g.clip.has_audio:
+            srcs.append((0, g.orig_volume))
+        if g.clip2.has_audio:
+            srcs.append((1, g.orig_volume * 0.6))
+        audio_src = srcs or None
+    elif g.layout == "collage":
+        n = len(g.cells)
+        gap = max(8, int(min(W, H) * 0.012))
+        cw, ch = (W - gap * 3) // 2, (H - gap * 3) // 2
+        cw -= cw % 2
+        ch -= ch % 2
+        fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[c_bg]")
+        last = "c_bg"
+        for k, (c, s0) in enumerate(g.cells):
+            inputs += ["-ss", f"{s0:.3f}", "-t", f"{D + 0.05:.3f}", "-i", c.path]
+            x = gap + (k % 2) * (cw + gap)
+            y = gap + (k // 2) * (ch + gap)
+            t0 = k * g.step
+            fc.append(f"[{k}:v]{orient.vf(c)}fps={FPS}:start_time=0,tpad=stop_mode=clone:stop_duration={D:.2f},{_cover(cw, ch)},"
+                      f"{_exposure_filter(c)}{st['grade']},format=yuva420p,"
+                      f"fade=t=in:st={t0:.3f}:d=0.18:alpha=1,setpts=PTS-STARTPTS[c{k}]")
+            fc.append(f"[{last}][c{k}]overlay={x}:{y}:enable='gte(t,{t0:.3f})'[cc{k}]")
+            last = f"cc{k}"
+        extra = ",vignette=angle=PI/5" if st.get("vignette") else ""
+        fc.append(f"[{last}]format=yuv420p{extra}[base]")
+        sfx = fx.sfx_track(os.path.join(wd, f"sfx_{idx}.wav"), D,
+                           [("pop", k * g.step) for k in range(n)])
+        inputs += ["-i", sfx]
+        audio_src = [(len(g.cells), 1.0)]
+    elif g.layout == "card":
+        bg, photo = fx.polaroid(g.clip, g.start + 0.3, W, H, st, g.card_text[0], g.card_text[1], wd, idx)
+        inputs += ["-loop", "1", "-t", f"{D:.3f}", "-i", bg, "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
+        fc.append(f"[0:v]fps={FPS},format=yuv420p,{st['grade']}[cb]")
+        fc.append(f"[1:v]fps={FPS},format=rgba,fade=t=in:st=0.12:d=0.22:alpha=1[cp]")
+        fc.append("[cb][cp]overlay=0:0[base]")
+        sfx = fx.sfx_track(os.path.join(wd, f"sfx_{idx}.wav"), D, [("shutter", 0.12)])
+        inputs += ["-i", sfx]
+        audio_src = [(2, 1.0)]
+    n_in = _count_inputs(inputs)
+
+    # ---- common tail: fades, text overlays, zoom
+    overlays = list(g.overlays)
+    if stamp_png and g.kind in ("body", "cookie"):
+        overlays.append((stamp_png, 0.3, max(0.8, min(D - 0.1, 3.8)), True))
+    for png, *_ in overlays:
+        inputs += ["-loop", "1", "-t", f"{D:.3f}", "-i", png]
+    tail = "[base]setsar=1,format=yuv420p"
+    if g.fade_in:
+        col, d = g.fade_in
+        tail += f",fade=t=in:st=0:d={d}:color={col}"
+    if g.fade_out:
+        col, d = g.fade_out
+        tail += f",fade=t=out:st={max(0, D - d):.3f}:d={d}:color={col}"
+    fc.append(tail + "[v0]")
+    last = "v0"
+    for i, (png, t0, t1, fade) in enumerate(overlays):
+        k = n_in + i
+        chain = f"[{k}:v]format=rgba"
+        if fade:
+            chain += (f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1,"
+                      f"fade=t=out:st={max(t0, t1 - 0.35):.2f}:d=0.35:alpha=1")
+        fc.append(f"{chain}[o{i}]")
+        fc.append(f"[{last}][o{i}]overlay=0:0:enable='between(t,{t0:.2f},{t1:.2f})'[w{i}]")
+        last = f"w{i}"
+    # the push-in / punch-in goes last: ffmpeg filters placed after a per-frame
+    # resize can crash, so nothing but pixel-format conversion follows it
+    z = g.zoom
+    if g.punch is not None:
+        zexpr = f"(1+0.13*clip((t-{g.punch:.3f})/0.16,0,1))"
+    elif z > 0:
+        zexpr = f"(1+{z:.4f}*t/{D:.3f})"
+    elif z < 0:
+        zexpr = f"(1+{-z:.4f}*(1-t/{D:.3f}))"
+    else:
+        zexpr = None
+    # zooming = scale every frame, then lay it centred on a fixed canvas (crop can't follow
+    # a changing frame size: it would drift to the top-left corner)
+    zx, zy = "(W-w)/2", "(H-h)/2"
+    if g.layout == "split" and g.split_exit is not None:
+        # zoom into the pane whose video carries on, finishing as the next shot fades in
+        gap = max(8, int(min(W, H) * 0.012))
+        t1 = max(0.3, D - g.handle)
+        t0 = max(0.0, t1 - 0.55)
+        sm = f"pow(sin(PI/2*clip((t-{t0:.3f})/{t1 - t0:.3f},0,1)),2)"
+        if H >= W:
+            ph = (H - gap) // 2
+            zmax = H / ph
+            cx, cy = W / 2, (ph / 2 if g.split_exit == 0 else ph + gap + ph / 2)
+        else:
+            pw = (W - gap) // 2
+            zmax = W / pw
+            cx, cy = (pw / 2 if g.split_exit == 0 else pw + gap + pw / 2), H / 2
+        zexpr = f"(1+{zmax - 1:.4f}*{sm})"
+        zx = f"clip({W / 2:.1f}-{cx / W:.5f}*w,W-w,0)"
+        zy = f"clip({H / 2:.1f}-{cy / H:.5f}*h,H-h,0)"
+    if zexpr:
+        fc.append(f"color=c=black:s={W}x{H}:r={FPS}:d={D + 0.5:.3f}[zbg]")
+        fc.append(f"[{last}]scale=w='trunc({W}*{zexpr}/2)*2':h='trunc({H}*{zexpr}/2)*2':eval=frame[zsc]")
+        fc.append(f"[zbg][zsc]overlay=x='{zx}':y='{zy}':eval=frame:shortest=1,setsar=1,format=yuv420p[vz]")
+        last = "vz"
+
+    # ---- audio: gentle dips at both ends so sound never jumps
+    fin = 0.06 if g.trans[0] == "cut" else min(0.35, shot / 4)
+    fout = 0.06 if g.handle <= CUT + 1e-6 else min(0.6, D / 3)
+    if audio_src:
+        parts = []
+        for j, (k, vol) in enumerate(audio_src):
+            fc.append(f"[{k}:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,volume={vol:.2f},"
+                      f"apad,atrim=0:{D:.3f}[ar{j}]")
+            parts.append(f"[ar{j}]")
+        mix = (f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0," if len(parts) > 1 else
+               f"{parts[0]}anull,")
+        fc.append(f"{mix}afade=t=in:d={fin:.2f}:curve=qsin,"
+                  f"afade=t=out:st={max(0, D - fout):.3f}:d={fout:.2f}:curve=qsin[aout]")
+    else:
+        fc.append(f"anullsrc=r=48000:cl=stereo,atrim=0:{D:.3f}[aout]")
+    args = inputs + ["-filter_complex", ";".join(fc), "-map", f"[{last}]", "-map", "[aout]",
+                     "-t", f"{D:.3f}", "-r", str(FPS),
+                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p",
+                     "-c:a", "pcm_s16le", out]
+    ffm.run(args)
+    return out
+
+
+def _no_freeze(segs):
+    """Make sure every shot has real footage for its whole length *including* the transition
+    tail, so a cross-fade never runs over a frozen last frame (that reads as stutter)."""
+    for i, g in enumerate(segs):
+        D = g.out_len + g.handle
+        if g.layout == "single" and g.kind != "card":
+            need = D * g.speed + 0.12
+            room = g.clip.duration - g.start
+            if need > room:
+                new = max(0.0, g.clip.duration - need)
+                if g.punch is not None:
+                    g.punch += g.start - new
+                g.start = new
+                room = g.clip.duration - g.start
+                if need > room and i + 1 < len(segs):     # clip simply too short: shorten the blend
+                    h = max(CUT, (room - 0.12) / g.speed - g.out_len)
+                    g.handle = min(g.handle, h)
+                    nxt = segs[i + 1]
+                    nxt.trans = (nxt.trans[0], g.handle)
+        elif g.layout == "split":
+            for attr, c in (("start", g.clip), ("start2", g.clip2)):
+                st0 = getattr(g, attr)
+                if st0 + D + 0.12 > c.duration:
+                    setattr(g, attr, max(0.0, c.duration - D - 0.12))
+        elif g.layout == "collage":
+            g.cells = [(c, min(s0, max(0.0, c.duration - D - 0.12))) for c, s0 in g.cells]
+
+
+def _count_inputs(args):
+    return sum(1 for a in args if a == "-i")
+
+
+XF = {"cut": "fade", "dissolve": "fade", "fadewhite": "fadewhite", "fadeblack": "fadeblack"}
+
+
+def _join(files, lens, trans, out):
+    """Join rendered pieces with cross-fades (video xfade + audio acrossfade)."""
+    args = []
+    for f in files:
+        args += ["-i", f]
+    fc = []
+    for i in range(len(files)):
+        fc.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS,fps={FPS}[v{i}]")
+        fc.append(f"[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
+    cv, ca, L = "v0", "a0", lens[0]
+    for j in range(1, len(files)):
+        kind, d = trans[j]
+        d = max(CUT, min(d, lens[j] / 2, L / 2))
+        fc.append(f"[{cv}][v{j}]xfade=transition={XF.get(kind, 'fade')}:duration={d:.3f}:offset={L - d:.3f}[x{j}]")
+        fc.append(f"[{ca}][a{j}]acrossfade=d={d:.3f}:c1=qsin:c2=qsin[y{j}]")
+        cv, ca, L = f"x{j}", f"y{j}", L + lens[j] - d
+    ffm.run(args + ["-filter_complex", ";".join(fc), "-map", f"[{cv}]", "-map", f"[{ca}]",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p",
+                    "-c:a", "pcm_s16le", out])
+    return L
+
+
+def _month_texts(d):
+    return (f"{d.month}월", f"{['January','February','March','April','May','June','July','August','September','October','November','December'][d.month - 1]} {d.year}")
+
+
+def _date_texts(d):
+    return (f"{d.month}월 {d.day}일 ({WEEK_KO[d.weekday()]})",
+            f"{MONTH_EN[d.month - 1]} {d.day} · {WEEK_EN[d.weekday()]}")
+
+
+def _auto_music(clips, st, seed):
+    """Pick a mood that suits the footage (season, time of day), varied by seed."""
+    m = st.get("music", "auto")
+    if m != "auto":
+        return m
+    rng = np.random.default_rng([seed, 31])
+    months = [c.time.month for c in clips]
+    hours = [c.time.hour for c in clips]
+    night = sum(1 for h in hours if h >= 19 or h < 5) > len(hours) / 2
+    morning = sum(1 for h in hours if 6 <= h < 11) > len(hours) / 2
+    month = max(set(months), key=months.count)
+    pools = st.get("music_pools", {})
+    if month == 12 and rng.random() < 0.6:
+        return "christmas"
+    if month in (6, 7, 8):
+        pool = pools.get("summer", ["bossa", "ukulele", "citypop", "bright"])
+    elif night:
+        pool = pools.get("night", ["cozy", "jazzcafe", "rainy", "dreamy", "piano"])
+    elif morning:
+        pool = pools.get("morning", ["morning", "bright", "ukulele", "piano"])
+    else:
+        pool = pools.get("day", ["cozy", "bright", "ukulele", "morning", "citypop", "jazzcafe", "bossa"])
+    if month in (12, 1, 2):
+        pool = list(pool) + ["musicbox", "cozy"]
+    return str(rng.choice(pool))
+
+
+def make_vlog(inputs, out_path, title=None, subtitle=None, style="주영취향", music_choice="auto",
+              aspect="auto", length=None, seed=None, captions_file=None, auto_subs=False,
+              date_stamp=None, time_chips=None, date_cards=None, moments_on=None, slowmo=True, cookie=None, ending_text=None, progress=None,
+              keep_work=False, cancel=None):
+    """Make the vlog. `cancel` is an optional function; return True to stop."""
+    t_start = time.time()
+
+    def _chk():
+        if cancel and cancel():
+            raise Cancelled("멈췄어요.")
+
+    st = styles.load(style)
+    if cookie is not None:
+        st["cookie"] = cookie
+    if date_stamp is None:
+        date_stamp = st.get("date_stamp", False)
+    if moments_on is None:
+        moments_on = st.get("moments", True)
+    if time_chips is None:
+        time_chips = st.get("time_chips", True)
+    if date_cards is None:
+        date_cards = st.get("date_cards", True)
+    seed = int(seed if seed is not None else random.randint(0, 99999))
+    rng = np.random.default_rng(seed)
+
+    files = ffm.collect_inputs(inputs)
+    if not files:
+        raise ValueError("영상 파일을 찾지 못했어요.")
+    _log(progress, 0.01, f"영상 {len(files)}개 확인 중")
+    clips = []
+    for i, f in enumerate(files):
+        if i % 20 == 0:
+            _chk()
+            if i:
+                _log(progress, 0.01, f"영상 정보 읽는 중 {i}/{len(files)}")
+        try:
+            clips.append(ffm.probe(f))
+        except Exception as e:  # skip unreadable files, keep going
+            _log(progress, 0.01, f"건너뜀: {os.path.basename(f)} ({e})")
+    clips.sort(key=lambda c: (c.time, c.name))
+    if not clips:
+        raise ValueError("읽을 수 있는 영상이 없어요.")
+
+    adone = [0]
+    total_src = sum(c.duration for c in clips)
+    fast = len(clips) > 60 or total_src > 20 * 60   # big batch: quicker key-frame analysis
+
+    def _an(c):
+        if cancel and cancel():
+            return
+        try:
+            orient.check(c, fast)  # sideways footage -> upright
+        except Exception:
+            pass
+        analyze.analyze(c, fast=fast)
+        adone[0] += 1
+        _log(progress, 0.02 + 0.25 * adone[0] / len(clips), f"좋은 장면 찾는 중 {adone[0]}/{len(clips)}")
+
+    _log(progress, 0.02, "좋은 장면 찾는 중")
+    with ThreadPoolExecutor(max(1, min(3, (os.cpu_count() or 2) // 2))) as ex:
+        list(ex.map(_an, clips))
+    _chk()
+    analyze.score_all(clips)
+
+    W, H = _choose_canvas(clips, aspect)
+    total = sum(c.duration for c in clips)
+    if length:
+        target = float(length)
+    else:
+        max_len = st["max_length"] if len(clips) <= 40 else st.get("max_length_many", 300)
+        target = np.clip(total * st["target_ratio"], st["min_length"], max_len)
+    target = float(min(target, total * 0.9 + 12))
+
+    mchoice = _auto_music(clips, st, seed) if music_choice in (None, "", "auto") else music_choice
+    bgm_dir = styles.BGM_DIR
+    if mchoice in music.MOODS:
+        bpm = music.tempo(mchoice, seed)
+    elif mchoice == "none":
+        bpm = 90.0
+    else:
+        p = mchoice if os.path.isabs(mchoice) else os.path.join(bgm_dir, mchoice)
+        bpm = music.estimate_bpm(p)
+    # keep cuts a comfortable length whatever the tempo
+    while 60 / bpm * 4 < 2.0:
+        bpm /= 2
+    while 60 / bpm * 4 > 4.0:
+        bpm *= 2
+
+    captions = read_captions(captions_file)
+    segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
+                    time_chips=time_chips, date_cards=date_cards)
+    if segs:
+        segs[0].trans = ("cut", CUT)
+    for a, b in zip(segs, segs[1:]):
+        a.handle = b.trans[1]
+    _no_freeze(segs)
+    total_len = sum(g.out_len for g in segs)
+
+    wd = tempfile.mkdtemp(prefix="vlog_")
+    try:
+        subs_note = None
+        if auto_subs:
+            from . import subs
+            _log(progress, 0.3, "말소리를 자막으로 바꾸는 중 (처음엔 모델 다운로드로 오래 걸려요)")
+            try:
+                n_sub = subs.add_auto_subtitles(segs, wd, W, H, st, progress)
+                subs_note = f"자동 자막 {n_sub}줄"
+            except Exception as e:  # never lose the whole vlog because of subtitles
+                for g in segs:
+                    g.overlays = [o for o in g.overlays if not os.path.basename(o[0]).startswith("auto_")]
+                subs_note = f"자동 자막 실패: {e}"
+                os.makedirs(WORK_DIR, exist_ok=True)
+                with open(os.path.join(WORK_DIR, "자동자막_오류.txt"), "w", encoding="utf-8") as f:
+                    import traceback
+                    f.write(traceback.format_exc())
+                _log(progress, 0.3, "자동 자막은 건너뛰고 계속 만들어요")
+        if moments_on:
+            from . import moments, subs as _subs
+            heard = _subs.HEARD if auto_subs else {}
+            moments.add(segs, rng, analyze.STEP, heard)
+        # ---- text overlays
+        first_day = clips[0].time.date()
+        last_day = clips[-1].time.date()
+        if not title:
+            title = st.get("default_title", "우리의 하루")
+        if subtitle is None:
+            subtitle = (f"{first_day:%Y. %m. %d}" if first_day == last_day
+                        else f"{first_day:%Y. %m. %d} - {last_day:%m. %d}")
+        stamp_png = None
+        day_stamps = {}
+        for i, g in enumerate(segs):
+            if g.kind == "title":
+                p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle)
+                g.overlays.append((p, 0.5, g.out_len - 0.15, True))
+            if g.kind == "body" and g.chapter:
+                a, b = (_month_texts if chapter_unit(clips) == "month" else _date_texts)(g.clip.time.date())
+                p = text.chapter_label(os.path.join(wd, f"chap_{i}.png"), W, H, st, a, b)
+                g.overlays.append((p, 0.3, min(g.out_len, 3.2), True))
+            if g.caption:
+                p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)
+                g.overlays.append((p, 0.25, g.out_len - 0.2, True))
+            if g.kind == "ending":
+                long_ = chapter_unit(clips) == "month"
+                l1 = ending_text or (st.get("ending_text_long", "함께라서 행복했던 시간들") if long_
+                                     else st.get("ending_text", ""))
+                p = text.ending_card(os.path.join(wd, "end.png"), W, H, st, l1, st.get("ending_sub", ""))
+                g.overlays.append((p, 0.6, g.out_len, True))
+            if g.chip:
+                p = fx.time_chip(os.path.join(wd, f"chip_{i}.png"), W, H, st, g.chip)
+                g.overlays.append((p, 0.35, min(g.out_len - 0.1, 3.2), True))
+            if g.kind == "cookie":
+                p = text.corner_label(os.path.join(wd, "cookie.png"), W, H, st, st.get("cookie_label", "쿠키 영상"))
+                g.overlays.append((p, 0.2, g.out_len, False))
+        stamp_at = set()   # the date shows briefly on the first shot of each day only
+        seen_days = set()
+        for i, g in enumerate(segs):
+            if g.kind in ("body", "cookie") and g.clip.time.date() not in seen_days:
+                seen_days.add(g.clip.time.date())
+                stamp_at.add(i)
+        if date_stamp:
+            for g in segs:
+                d = g.clip.time.date()
+                if d not in day_stamps:
+                    day_stamps[d] = text.date_stamp(os.path.join(wd, f"stamp_{d}.png"), W, H, st,
+                                                    g.clip.time.strftime(st.get("stamp_format", "%Y. %m. %d")))
+
+        # ---- render pieces
+        outs = [None] * len(segs)
+        done = [0]
+
+        def job(i):
+            if cancel and cancel():
+                return
+            g = segs[i]
+            sp = day_stamps.get(g.clip.time.date()) if (date_stamp and i in stamp_at) else None
+            outs[i] = _render_seg(g, i, W, H, st, wd, sp)
+            done[0] += 1
+            _log(progress, 0.32 + 0.55 * done[0] / len(segs), f"장면 편집 중 {done[0]}/{len(segs)}")
+
+        workers = max(1, min(3, (os.cpu_count() or 2) // 2))
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(job, range(len(segs))))
+        _chk()
+
+        _log(progress, 0.88, "장면 사이를 부드럽게 잇는 중")
+        lens = [g.out_len + g.handle for g in segs]
+        trans = [g.trans for g in segs]
+        groups = []
+        GS = 10
+        for gi, a in enumerate(range(0, len(segs), GS)):
+            _chk()
+            b = min(len(segs), a + GS)
+            if b - a == 1:
+                groups.append((outs[a], lens[a], trans[a]))
+                continue
+            gout = os.path.join(wd, f"group_{gi:03d}.mkv")
+            L = _join(outs[a:b], lens[a:b], trans[a:b], gout)
+            groups.append((gout, L, trans[a]))
+        if len(groups) == 1:
+            body = groups[0][0]
+        else:
+            body = os.path.join(wd, "body.mkv")
+            _join([x[0] for x in groups], [x[1] for x in groups], [x[2] for x in groups], body)
+
+        # ---- music + final mix
+        _log(progress, 0.9, "배경음악 만드는 중")
+        bgm, bpm2, mlabel = music.prepare(mchoice, total_len, wd, seed=seed, bgm_dir=bgm_dir)
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+        _log(progress, 0.95, "소리 섞고 마무리하는 중")
+        mv = st["music_volume"]
+        if bgm:
+            fc = ("[0:a]aresample=48000,asplit=2[orig][sc];"
+                  f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={mv}[m];"
+                  f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=8:attack=40:release=700:makeup=1[md];"
+                  "[orig][md]amix=inputs=2:normalize=0:duration=first,"
+                  "loudnorm=I=-14:TP=-1.5:LRA=11[a]")
+            ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
+                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
+        else:
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", "loudnorm=I=-14:TP=-1.5",
+                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
+
+        info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,
+                    seed=seed, music=mlabel, bpm=round(bpm, 1), size=f"{W}x{H}",
+                    length_sec=round(total_len, 1), source_clips=len(clips),
+                    source_sec=round(total, 1), render_sec=round(time.time() - t_start, 1),
+                    segments=[g.to_dict() for g in segs])
+        with open(os.path.splitext(out_path)[0] + "_편집정보.json", "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False, indent=1)
+        _log(progress, 1.0, "완성!")
+        return info
+    finally:
+        if keep_work:
+            print("작업 폴더:", wd)
+        else:
+            shutil.rmtree(wd, ignore_errors=True)

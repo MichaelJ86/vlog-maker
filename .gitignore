@@ -1,0 +1,8 @@
+작업/
+결과물/*
+!결과물/.keep
+__pycache__/
+build/
+dist/
+*.spec
+오류기록.txt
