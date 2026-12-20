@@ -130,6 +130,15 @@ def score_all(clips):
         s -= 1.2 * np.clip((mot - shake_lvl) / (shake_lvl + 1e-6), 0, 2)
         s -= 1.0 * np.clip((45 - m["bright"]) / 45, 0, 1)   # too dark
         s -= 0.8 * np.clip((m["bright"] - 235) / 20, 0, 1)  # blown out
+        # real laughter / cheering (sound.py) makes a moment worth keeping
+        snd = getattr(c, "sound", None)
+        if snd:
+            for grp, wgt in (("laugh", 2.0), ("cheer", 1.0)):
+                v = np.asarray(snd.get(grp) or [], float)
+                if len(v):     # spread over ~3 s so a whole shot around the laugh gains
+                    v = np.array([v[max(0, i - 3):i + 4].max() for i in range(len(v))])
+                    tv = np.arange(len(v)) * 0.48 + 0.24
+                    s += wgt * np.interp(c.t, tv, v, left=0, right=0)
         # the first / last half second is usually the phone being raised or lowered
         edge = np.minimum(c.t, c.duration - c.t)
         s -= 1.5 * np.clip((0.7 - edge) / 0.7, 0, 1)

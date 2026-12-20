@@ -8,3 +8,4 @@ dist/
 오류기록.txt
 음악/
 models/clip_vision_q.onnx*
+models/yamnet.onnx*

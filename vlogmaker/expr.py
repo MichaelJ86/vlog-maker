@@ -448,6 +448,49 @@ def _star5(d, cx, cy, r, fill):
 
 # situations / emotions the user can pick per clip: key -> (button label, moves, extra)
 # moves are drawn 2 at a time; "react:<kind>" also triggers a punch-in zoom with the reaction
+
+def dash_frames(wd, tag, W, H, st, rng, word="쌩~", fc=None, n=4, left=None):
+    """쌩~: horizontal speed lines streaming past the running child and a stretched word
+    trailing behind (manga dash). n frames with the lines sliding, for a little animation."""
+    if left is None:
+        left = bool(rng.random() < 0.5)          # which way the child runs (word trails behind)
+    cy = (fc[1] + fc[3] * 0.5) if fc else H * 0.45
+    band = H * 0.42
+    lines = []
+    for _ in range(34):
+        y = cy + rng.uniform(-band / 2, band / 2)
+        ln = W * rng.uniform(0.16, 0.34)
+        th = min(W, H) / 1080 * rng.uniform(5, 14)
+        x = rng.uniform(-0.12, 0.24) * W if rng.random() < 0.5 else rng.uniform(0.76, 1.0) * W - ln
+        lines.append((y, ln, th, x))
+    fx_ = (fc[0] + fc[2] / 2) if fc else W / 2
+    half = max(W * 0.2, (fc[2] * 1.4) if fc else 0)
+    clear = (fx_ - half, fx_ + half)
+    out = []
+    for k in range(n):
+        p = _Pic(W, H)
+        sh = (1 if left else -1) * k * W * 0.05      # lines streaming backwards
+        for y, ln, th, x in lines:
+            x0, x1 = x + sh, x + sh + ln
+            if x0 < clear[1] and x1 > clear[0]:        # never across the child
+                if x0 < clear[0]:
+                    x1 = clear[0]
+                else:
+                    x0 = clear[1]
+            if x1 - x0 < W * 0.05:
+                continue
+            box = [x0, y - th / 2, x1, y + th / 2]
+            p.d.rounded_rectangle([box[0] - 2 * p.s, box[1] - 2 * p.s, box[2] + 2 * p.s, box[3] + 2 * p.s],
+                                  radius=th / 2 + 2 * p.s, fill=(60, 70, 95, 120))
+            p.d.rounded_rectangle(box, radius=th / 2, fill=(255, 255, 255, 235))
+        wx = W * (0.72 if left else 0.28)
+        wy = max(H * 0.14, cy - band * 0.62)
+        x, y = _clamp(p, wx, wy)
+        _word(p, st, (x, y), word, 175, SKY, WHITE, 14, -8 if left else 8)
+        out.append(p.save(os.path.join(wd, f"x{tag}_dash{k}.png"), blur=False))
+    return out
+
+
 PRESETS = {
     "auto": ("자동", [], None),
     "none": ("연출 없음", [], None),
@@ -457,7 +500,8 @@ PRESETS = {
     "food": ("먹방", ["sfx:food", "hearts", "blush", "thought:food"], None),
     "sleepy": ("졸려요", ["zzz", "thought:sleepy", "blush"], None),
     "sad": ("속상해", ["gloom", "tears", "thought:sad"], None),
-    "excited": ("신남 폭발", ["dudung", "sfx:active", "sticker:notes", "react:shock"], None),
+    "excited": ("신남 폭발", ["sfx:active", "sticker:notes"], None),
+    "run": ("쌩~ 달리기", ["dash"], None),
     "focus": ("집중", ["thought:focus", "sparkle_eyes", "stamp"], None),
     "want": ("갖고 싶어", ["sweat", "thought:want", "sparkle_eyes"], None),
     "birthday": ("생일 축하", ["crown", "tada", "sticker:balloons", "hearts"], None),

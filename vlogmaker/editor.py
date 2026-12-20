@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from . import analyze, ffm, fx, music, orient, scene, styles, text
+from . import analyze, ffm, fx, music, orient, scene, sound, styles, text
 from .paths import WORK_DIR
 
 FPS = 30
@@ -51,6 +51,7 @@ class Seg:
         self.card_text = ("", "")     # polaroid caption
         self.scene = None             # what is happening (scene.py), e.g. "birthday"
         self.punch = None             # seconds into the shot where a quick punch-in happens
+        self.punch_kind = None        # what was heard there: laugh / scream / cheer
         self.sfx = []                 # (name, time) little sound effects
         self.auto_caption = False
         self.split_exit = None        # split screen ends by zooming into pane 0 (top/left) or 1
@@ -256,24 +257,26 @@ def _make_splits(body, rng, beat):
     return out
 
 
-def _add_punches(body, gap=3, jump=12):
-    """A quick punch-in when laughter / cheering bursts out (no more than every 3rd shot)."""
+def _add_punches(body, gap=3, kinds=("laugh", "cheer")):
+    """A quick punch-in where laughter / a scream / cheering is really heard (sound.py).
+    A loud noise alone is not enough any more; without the sound model there are no punches."""
+    from . import sound
     last = -9
     for k, g in enumerate(body):
-        if g.layout != "single" or g.speed != 1 or k - last < gap or not g.clip.metrics:
+        if g.layout != "single" or g.speed != 1 or k - last < gap or not getattr(g.clip, "sound", None):
             continue
-        loud = g.clip.metrics["loud"]
-        i0 = int((g.start + 0.7) / analyze.STEP)
-        i1 = int((g.start + g.out_len - 0.9) / analyze.STEP)
-        if i1 - i0 < 2 or i1 > len(loud):
+        s, e = g.start + 0.6, g.start + g.out_len - 0.9
+        if e - s < 0.5:
             continue
-        seg = loud[i0:i1]
-        j = int(np.argmax(seg))
-        base = float(np.median(loud))
-        before = float(loud[max(0, i0 + j - 4):i0 + j].min()) if j > 0 else float(seg[j])
-        if seg[j] > base + jump and seg[j] - before > jump / 2:
-            g.punch = (i0 + j) * analyze.STEP - g.start - 0.08
-            last = k
+        hit = sound.peak(g.clip, kinds, s, e)
+        if hit is None:
+            continue
+        kind, tm = hit
+        if kind == "laugh" and sound.level(g.clip, "cry", tm - 0.5, tm + 0.5) > sound.level(g.clip, "laugh", tm - 0.5, tm + 0.5):
+            continue          # crying, not laughing
+        g.punch = max(0.3, tm - g.start - 0.15)
+        g.punch_kind = kind
+        last = k
 
 
 def _add_time_chips(body, month_mode):
@@ -508,7 +511,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     if use_slowmo and st.get("slowmo"):
         _add_slowmo(body, beat)
     body = _make_splits(body, rng, beat)
-    _add_punches(body, st.get("punch_gap", 3), st.get("punch_jump", 12))
+    _add_punches(body, st.get("punch_gap", 3), tuple(st.get("punch_sounds", ["laugh", "cheer"])))
     if time_chips:
         _add_time_chips(body, month_mode)
     # a polaroid "photo" freezes the first moment of every new day / month
@@ -920,15 +923,17 @@ _WATER = {"pool", "beach", "valley", "sprinkler", "bath", "bubbles_play", "swimm
 _FOCUS = {"drawing", "book", "homework", "letter", "puzzle", "clay", "blocks", "music", "toys", "train_toy",
           "performance"}
 _PARTY = {"birthday", "graduation", "hanbok", "wedding", "santa_costume", "halloween", "christmas"}
-_WANT = {"arcade", "toy_store", "store", "shopping", "fishing"}
+_WANT = {"toy_store", "store", "shopping"}
+_GAME = {"arcade", "fishing"}
 _THINK = {"food": ["(뭐부터 먹지..?)", "(한 입만 더..)", "(맛있다..♥)"],
           "focus": ["(집중 중..)", "(음.. 어렵다)", "(거의 다 했어!)"],
-          "want": ["(갖고 싶다..)", "(제발 제발..)", "(이거 살래..)"],
+          "want": ["(갖고 싶다..)", "(이거 살래..)"],
+          "game": ["(제발 뽑혀라..)", "(조금만 더..)", "(이번엔 꼭..!)"],
           "sad": ["(토닥토닥..)", "(속상했구나..)"],
           "any": ["(무슨 생각 할까?)", "(헤헤..)", "(오늘 최고야!)", "(또 하고 싶다..)"]}
 _SFX = {"food": ["냠냠", "꿀맛!", "한 입!", "오물오물"], "active": ["슝~", "점프!", "영차!", "씽씽~", "후다닥"],
-        "water": ["첨벙!", "보글보글", "촤악~"], "focus": ["열공!", "쓱쓱", "꼼지락"], "want": ["두근두근", "제발~"],
-        "party": ["짠!", "축하해!", "빠밤!"], "any": ["뿅!", "짠!", "헤헷", "반짝!", "두둥!"]}
+        "water": ["첨벙!", "보글보글", "촤악~"], "focus": ["열공!", "쓱쓱", "꼼지락"], "want": ["두근두근"], "game": ["제발~!", "두근두근"],
+        "party": ["짠!", "축하해!", "빠밤!"], "any": ["뿅!", "짠!", "헤헷"]}
 
 
 def _xgroup(sc):
@@ -937,7 +942,7 @@ def _xgroup(sc):
     if sc in ("sleeping", "nap"):
         return "sleep"
     for name, grp in (("food", _FOOD), ("party", _PARTY), ("active", _ACTIVE), ("water", _WATER),
-                      ("focus", _FOCUS), ("want", _WANT)):
+                      ("focus", _FOCUS), ("want", _WANT), ("game", _GAME)):
         if sc in grp:
             return name
     if sc in ("hug", "kiss", "baby"):
@@ -947,147 +952,156 @@ def _xgroup(sc):
     return "any"
 
 
-def _express(g, i, W, H, st, wd, rng, state):
-    """Pick manga-style expressions that suit what is happening in the shot (or the effect the
-    user picked for this clip), put them on the child's face when we can find it, and never
-    repeat the same one back to back."""
-    from . import expr
+def _motion(g):
+    m = g.clip.metrics.get("motion") if g.clip.metrics else None
+    if m is None or not len(m):
+        return 0.0
+    i0 = int(g.start / analyze.STEP)
+    i1 = max(i0 + 1, int((g.start + g.src_len) / analyze.STEP))
+    w = m[i0:i1]
+    return float(np.mean(w)) if len(w) else 0.0
+
+
+def _auto_move(g, fc, big, grp, state):
+    """(move, time in the shot) backed by real evidence, or (None, 0): nothing happens here.
+    Heard: laughter -> ㅋㅋㅋ, a scream -> 앗!/멈춰!, cheering -> 짝짝짝. Seen: running -> 쌩~,
+    sleeping -> zzz, crying (seen and heard) -> tears. (A crown could land on the wrong head: picked only.)"""
+    from . import sound
     from .moments import NO_LAUGH
+    used = state["used"]
+    k = g.punch_kind
+    if k == "laugh" and g.scene not in NO_LAUGH:
+        return "react:laugh", g.punch
+    if k == "scream" and g.scene not in NO_LAUGH:
+        return ("react:stop" if grp == "active" else "react:shock"), g.punch
+    if k == "cheer":
+        return "react:cheer", g.punch
+    s, e = g.start, g.start + g.src_len
+    running = sound.heard(g.clip, "run", s, e) or (grp == "active" and _motion(g) > 10)
+    if running and g.speed == 1 and used.get("dash", 0) < 2:
+        return "dash", 0.3
+    if g.scene in ("sleeping", "nap") and used.get("zzz", 0) < 1:
+        return "zzz", 0.6
+    if g.scene == "crying" and fc and sound.heard(g.clip, "cry", s, e) and used.get("tears", 0) < 1:
+        return "tears", 0.6
+    return None, 0.0
+
+
+def _express(g, i, W, H, st, wd, rng, state):
+    """At most ONE expression per shot, and only where something really happens (see
+    _auto_move) or where the user picked an effect for this clip. Most shots get nothing:
+    an effect only works when it is rare and fits the moment."""
+    from . import expr, sound
     L = g.out_len
     preset = getattr(g.clip, "effect", None) or "auto"
     if preset == "none" or L < 1.5:
         return
-    t_look = min(1.0, L * 0.3)
-    fc = expr.face(g.clip, g.start + t_look * g.speed, W, H)
+    picked = preset in expr.PRESETS and preset != "auto"
+    if not picked and g.punch_kind is None and i - state["last"] < state["gap"]:
+        return                  # breathing room between effects (a real laugh / scream may still react)
+    fc = expr.face(g.clip, g.start + min(1.0, L * 0.3) * g.speed, W, H)
     big = fc is not None and fc[3] > H * 0.07
     grp = _xgroup(g.scene)
-    P = lambda name: os.path.join(wd, f"x{i}_{name}.png")  # noqa: E731
-    pick = lambda xs: str(xs[int(rng.integers(len(xs)))])  # noqa: E731
-    head = (fc[0] + fc[2] / 2, fc[1] - fc[3] * 0.9) if fc else None
     face_moves = {"crown", "blush", "sweat", "sparkle_eyes", "tears", "react:marks"}
-
-    if preset in expr.PRESETS and preset != "auto":
+    if picked:
         cand = [m for m in expr.PRESETS[preset][1] if fc or m not in face_moves]
-        rng.shuffle(cand)
-        chosen = cand[:2]
-        react = next((m.split(":")[1] for m in chosen if m.startswith("react:")), None)
-        chosen = [m for m in chosen if not m.startswith("react:")]
-        if react and g.punch is None:              # a punch-in zoom for the reaction too
-            g.punch = min(L * 0.35, L - 1.0)
+        if not cand:
+            return
+        mv = cand[int(rng.integers(len(cand)))]
+        if mv.startswith("react:"):
+            if g.punch is None:
+                g.punch = max(0.3, min(L * 0.35, L - 1.0))
+            tm = g.punch
+        else:
+            tm = g.punch if g.punch is not None else 0.45
     else:
-        moves = {   # name -> weight
-            "party": {"crown": 3, "tada": 3, "hearts": 2, "sfx": 1, "sticker": 1, "sparkle_eyes": 1},
-            "food": {"sfx": 4, "hearts": 2, "blush": 2, "thought": 1, "sticker": 1},
-            "sleep": {"zzz": 5, "blush": 1},
-            "sad": {"gloom": 4, "tears": 3},
-            "want": {"sweat": 3, "thought": 3, "sfx": 2, "sparkle_eyes": 2},
-            "gifts": {"tada": 4, "sfx": 2, "hearts": 1, "sparkle_eyes": 2},
-            "focus": {"thought": 3, "stamp": 3, "sfx": 2, "sparkle_eyes": 1},
-            "active": {"sfx": 3, "dudung": 2, "sticker": 2, "dizzy": 1},
-            "water": {"sfx": 3, "sticker": 3},
-            "love": {"hearts": 4, "blush": 3},
-            "any": {"sticker": 3, "sfx": 2, "hearts": 1, "dudung": 1, "thought": 1, "question": 1},
-        }[grp].copy()
-        if big and grp in ("any", "active", "water"):
-            moves.update({"blush": 2, "crown": 1, "hearts": 2, "sparkle_eyes": 1})
-        if not fc:
-            for k in face_moves:
-                moves.pop(k, None)
-        for k in state["recent"][-2:]:   # variety: not what we just did
-            if k in moves and len(moves) > 1:
-                moves[k] *= 0.15
-        names = list(moves)
-        w = np.array([moves[k] for k in names], float)
-        chosen = [names[int(rng.choice(len(names), p=w / w.sum()))]] if names else []
-        react = None
-    sfx_words = dict(_SFX, laugh=["꺄르르", "푸하하", "빵!"], shock=["헉!", "뜨악!", "앗!"], silly=["엥?", "뭐지?", "어라?"],
+        mv, tm = _auto_move(g, fc, big, grp, state)
+        if not mv:
+            return
+    if tm is None or tm + 0.6 > L:
+        return
+    P = lambda name: os.path.join(wd, f"x{i}_{name}.png")  # noqa: E731
+    pick = lambda xs: xs[int(rng.integers(len(xs)))]  # noqa: E731
+    head = (fc[0] + fc[2] / 2, fc[1] - fc[3] * 0.9) if fc else None
+    end = L - 0.12
+    r_end = min(L - 0.05, tm + 1.6)
+    name, _, arg = mv.partition(":")
+    sfx_words = dict(_SFX, laugh=["꺄르르", "푸하하"], shock=["헉!", "앗!"], silly=["엥?", "뭐지?", "어라?"],
                      shy=["부끄", "히잉", "몰라~"], angry=["흥!", "칫!", "삐짐"], winter=["호호~", "차가워!", "추워~"],
                      dizzy=["어질어질", "빙글빙글"])
     think = dict(_THINK, sleepy=["(졸려..)", "(5분만 더..)"])
-    t0 = 0.45
-    end = L - 0.12
-    for n_mv, mv in enumerate(chosen):
-        name, _, arg = mv.partition(":")
-        t0m = t0 + 0.5 * n_mv
-        if name == "crown":
-            _pop_in(g, expr.crown(P("crown"), W, H, (fc[0], fc[1] - fc[3] * 0.2, fc[2], fc[3])), t0m, end, "sparkle")
-        elif name == "blush":
-            g.overlays.append((expr.blush(P("blush"), W, H, fc), t0m, end, "out"))
-            _anim(g, expr.heart_frames(wd, f"{i}b", W, H, rng, fc), t0m + 0.3, min(end, t0m + 2.6), 15)
-        elif name == "hearts":
-            _anim(g, expr.heart_frames(wd, f"{i}h{n_mv}", W, H, rng, fc), t0m, min(end, t0m + 3.0), 15, "sparkle")
-        elif name == "sweat":
-            _pop_in(g, expr.sweat(P("sweat"), W, H, fc), t0m, end, "pop")
-        elif name == "thought":
-            words = think.get(arg or (grp if grp in think else "any"), think["any"])
-            _pop_in(g, expr.thought(P("think"), W, H, st, pick(words), fc), t0m, end, "pop")
-        elif name == "stamp":
-            ts = max(t0m, L - 1.8)
-            lines = pick([("참", "잘했어요"), ("최고",), ("멋져요",), ("BEST",), ("100점",)])
-            _pop_in(g, expr.stamp(P("stamp"), W, H, st, rng, lines, (W * 0.74, H * 0.32)), ts, end, "pop")
-        elif name == "zzz":
-            _pop_in(g, expr.zzz(P("zzz"), W, H, st, fc), t0m, end)
-        elif name == "gloom":
-            g.overlays.append((expr.gloom(P("gloom"), W, H), 0.2, end, True))
-        elif name == "tears":
-            g.overlays.append((expr.tears(P("tears"), W, H, fc), t0m, end, True))
-        elif name == "tada":
-            _pop_in(g, expr.burst(P("tada"), W, H, st, rng, pick(["짠!", "빠밤!", "우와!"]),
-                                  head or (W * 0.5, H * 0.22), fill=(255, 255, 255, 255), size=0.8),
-                    t0m, min(end, t0m + 1.8), "sparkle")
-            _pop_in(g, fx.sticker(P("conf"), W, H, st, "confetti", rng, near=(W * 0.5, H * 0.2)), t0m + 0.15, end)
-        elif name == "dudung":
-            _anim(g, [expr.focus_lines(P(f"fl{k}"), W, H, np.random.default_rng(k + i), None, 0.42, fc)
-                      for k in range(2)], 0.05, 0.75, 12, "dun")
-            _pop_in(g, expr.sfx_word(P("dd"), W, H, st, rng, "두둥!", (W * 0.5, H * 0.18)), 0.1, min(end, 1.6))
-        elif name == "spotlight":
-            g.overlays.append((expr.spotlight(P("spot"), W, H, fc), 0.0, min(end, 2.4), "out"))
-        elif name == "question":
-            _pop_in(g, expr.question(P("q"), W, H, st, rng, fc), t0m, end, "boing")
-        elif name == "vein":
-            _pop_in(g, expr.vein(P("vein"), W, H, fc), t0m, end, "pop")
-        elif name == "dizzy":
-            _anim(g, expr.dizzy_frames(wd, f"{i}", W, H, fc), t0m, end, 15)
-        elif name == "sparkle_eyes":
-            _pop_in(g, expr.sparkle_eyes(P("eyes"), W, H, fc), t0m, min(end, t0m + 1.6), "sparkle")
-        elif name == "sfx":
-            words = sfx_words.get(arg or grp, _SFX["any"])
-            near = (head[0] + rng.uniform(-0.25, 0.25) * W, head[1]) if head else None
-            _pop_in(g, expr.sfx_word(P(f"sfx{n_mv}"), W, H, st, rng, pick(words), near), t0m, min(end, t0m + 2.2), "pop")
-        elif name == "sticker":
-            if arg:
-                kind, word = arg, None
-            else:
-                kind, word = _sticker_for(g, rng, ["hearts", "sparkles", "notes", "flowers", "bubble"])
-            _pop_in(g, fx.sticker(P(f"stk{n_mv}"), W, H, st, kind, rng, word=word), t0m, end,
-                    "sparkle" if kind in ("sparkles", "bubble") else None)
-        state["recent"].append(name)
-
-    # a burst of laughter / cheering (or the reaction the user picked): a manga reaction on top
-    if g.punch is not None and g.punch + 0.6 < L and (react or g.scene not in NO_LAUGH):
-        tp = g.punch + 0.04
-        r_end = min(L - 0.05, tp + 1.5)
-        if not react:
-            kinds = ["shock", "laugh", "marks"] if fc else ["shock", "laugh"]
-            react = kinds[state["react"] % len(kinds)]
-            state["react"] += 1
-        if react == "marks" and not fc:
-            react = "shock"
-        if react == "shock":
-            fl = [expr.focus_lines(P(f"sl{k}"), W, H, np.random.default_rng(100 + k + i), None, 0.36, fc)
-                  for k in range(3)]
-            _anim(g, fl, tp, min(r_end, tp + 1.1), 12, "zing")
-            bw = expr.burst(P("burst"), W, H, st, rng, pick(["뜨악!", "헉!", "대박!", "앗!", "꺄악!"]),
-                            (W * rng.uniform(0.3, 0.7), H * 0.2))
-            _anim(g, expr.shake_frames(bw, 4, int(12 * min(W, H) / 1080)), tp + 0.05, r_end, 20)
-        elif react == "laugh":
+    if name == "react":
+        tp = tm + 0.04
+        if arg == "laugh":
             _pop_in(g, fx.sticker(P("lol"), W, H, st, "lol", rng), tp, r_end, "boing")
-            _pop_in(g, expr.sfx_word(P("kk"), W, H, st, rng, pick(["꺄르르", "빵!", "푸하하"]),
-                                     (W * rng.uniform(0.3, 0.7), H * 0.32), size=0.85), tp + 0.2, r_end)
-        else:
+        elif arg in ("shock", "stop"):
+            word = "멈춰!" if arg == "stop" else pick(["앗!", "헉!"])
+            bw = expr.burst(P("burst"), W, H, st, rng, word,
+                            (head[0], max(H * 0.15, head[1])) if head else (W * 0.5, H * 0.2))
+            _anim(g, expr.shake_frames(bw, 4, int(10 * min(W, H) / 1080)), tp, r_end, 20, "pop")
+        elif arg == "cheer":
+            clap = sound.heard(g.clip, "clap", g.start + tm - 0.5, g.start + tm + 0.8)
+            _pop_in(g, expr.sfx_word(P("cheer"), W, H, st, rng, "짝짝짝!" if clap else "와아-!",
+                                     (W * 0.5, H * 0.2), size=0.9), tp, r_end, "pop")
+        elif arg == "marks" and fc:
             _pop_in(g, expr.surprise_marks(P("marks"), W, H, fc), tp, r_end, "boing")
-            _pop_in(g, expr.sfx_word(P("kk"), W, H, st, rng, pick(["깜짝!", "어머!", "엥?!"]),
-                                     (W * rng.uniform(0.3, 0.7), H * 0.2), size=0.9), tp + 0.1, r_end)
+    elif name == "dash":
+        frames = expr.dash_frames(wd, str(i), W, H, st, rng, pick(["쌩~", "슝~", "후다닥"]), fc)
+        _anim(g, frames, tm, min(end, tm + 1.8), 12, "zing")
+    elif name == "crown":
+        _pop_in(g, expr.crown(P("crown"), W, H, (fc[0], fc[1] - fc[3] * 0.2, fc[2], fc[3])), tm, end, "sparkle")
+    elif name == "blush":
+        g.overlays.append((expr.blush(P("blush"), W, H, fc), tm, end, "out"))
+    elif name == "hearts":
+        _anim(g, expr.heart_frames(wd, f"{i}h", W, H, rng, fc), tm, min(end, tm + 3.0), 15, "sparkle")
+    elif name == "sweat":
+        _pop_in(g, expr.sweat(P("sweat"), W, H, fc), tm, end, "pop")
+    elif name == "thought":
+        words = think.get(arg or (grp if grp in think else "any"), think["any"])
+        _pop_in(g, expr.thought(P("think"), W, H, st, pick(words), fc), tm, end, "pop")
+    elif name == "stamp":
+        ts = max(tm, L - 1.8)
+        lines = pick([("참", "잘했어요"), ("최고",), ("멋져요",), ("BEST",), ("100점",)])
+        _pop_in(g, expr.stamp(P("stamp"), W, H, st, rng, lines, (W * 0.74, H * 0.32)), ts, end, "pop")
+    elif name == "zzz":
+        _pop_in(g, expr.zzz(P("zzz"), W, H, st, fc), tm, end)
+    elif name == "gloom":
+        g.overlays.append((expr.gloom(P("gloom"), W, H), 0.2, end, True))
+    elif name == "tears":
+        g.overlays.append((expr.tears(P("tears"), W, H, fc), tm, end, True))
+    elif name == "tada":
+        _pop_in(g, expr.burst(P("tada"), W, H, st, rng, pick(["짠!", "빠밤!", "우와!"]),
+                              head or (W * 0.5, H * 0.22), fill=(255, 255, 255, 255), size=0.8),
+                tm, min(end, tm + 1.8), "sparkle")
+    elif name == "dudung":
+        _anim(g, [expr.focus_lines(P(f"fl{k}"), W, H, np.random.default_rng(k + i), None, 0.42, fc)
+                  for k in range(2)], 0.05, 0.75, 12, "dun")
+        _pop_in(g, expr.sfx_word(P("dd"), W, H, st, rng, "두둥!", (W * 0.5, H * 0.18)), 0.1, min(end, 1.6))
+    elif name == "spotlight":
+        g.overlays.append((expr.spotlight(P("spot"), W, H, fc), 0.0, min(end, 2.4), "out"))
+    elif name == "question":
+        _pop_in(g, expr.question(P("q"), W, H, st, rng, fc), tm, end, "boing")
+    elif name == "vein":
+        _pop_in(g, expr.vein(P("vein"), W, H, fc), tm, end, "pop")
+    elif name == "dizzy":
+        _anim(g, expr.dizzy_frames(wd, f"{i}", W, H, fc), tm, end, 15)
+    elif name == "sparkle_eyes":
+        _pop_in(g, expr.sparkle_eyes(P("eyes"), W, H, fc), tm, min(end, tm + 1.6), "sparkle")
+    elif name == "sfx":
+        words = sfx_words.get(arg or grp, _SFX["any"])
+        near = (head[0] + rng.uniform(-0.2, 0.2) * W, head[1]) if head else None
+        _pop_in(g, expr.sfx_word(P("sfx"), W, H, st, rng, pick(words), near), tm, min(end, tm + 2.2), "pop")
+    elif name == "sticker":
+        if arg:
+            kind, word = arg, None
+        else:
+            kind, word = _sticker_for(g, rng, ["hearts", "sparkles"])
+        _pop_in(g, fx.sticker(P("stk"), W, H, st, kind, rng, word=word), tm, end,
+                "sparkle" if kind in ("sparkles", "bubble") else None)
+    else:
+        return
+    state["last"] = i
+    state["used"][name if name != "react" else mv] = state["used"].get(name if name != "react" else mv, 0) + 1
 
 
 def _sticker_for(g, rng, default):
@@ -1324,12 +1338,19 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             scene.check(c, fast)        # what is happening (birthday, meal, playground...)
         except Exception:
             c.scene = None
+        try:
+            sound.check(c)              # what can be heard (laughter, screams, cheering, running)
+        except Exception:
+            c.sound = None
         adone[0] += 1
         _log(progress, 0.02 + 0.25 * adone[0] / len(clips), f"좋은 장면 찾는 중 {adone[0]}/{len(clips)}")
 
     if not scene.available():
         _log(progress, 0.02, "장면 인식 모델 받는 중 (처음 한 번, 약 90MB)")
         scene.ensure_model(lambda f: _log(progress, 0.02, f"장면 인식 모델 받는 중 {int(f * 100)}%"))
+    if not sound.available():
+        _log(progress, 0.02, "소리 인식 모델 받는 중 (처음 한 번, 약 16MB)")
+        sound.ensure_model()
     _log(progress, 0.02, "좋은 장면 찾는 중")
     with ThreadPoolExecutor(max(1, min(3, (os.cpu_count() or 2) // 2))) as ex:
         list(ex.map(_an, clips))
@@ -1417,7 +1438,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         fun_rng = np.random.default_rng(seed + 7)
         emph_left = max(1, int(round(total_len / 60 * 2))) if st.get("emphasis") else 0
         emph_used = set()
-        xstate = {"recent": [], "react": 0}
+        xstate = {"last": -9, "gap": int(st.get("expr_gap", 2)), "used": {}}
         for i, g in enumerate(segs):
             if g.kind == "title":
                 p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle)
@@ -1446,19 +1467,23 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             if g.kind == "body" and g.layout == "single" and (
                     fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")):
                 _express(g, i, W, H, st, wd, fun_rng, xstate)
-            if fun and g.kind in ("title", "ending"):
+            if fun and g.kind == "title":
                 for j, kind in enumerate(("hearts", "sparkles")):
                     near = (W * (0.24 if j == 0 else 0.76), H * (0.3 if j == 0 else 0.68))
                     sp = fx.sticker(os.path.join(wd, f"deco_{i}_{j}.png"), W, H, st, kind, fun_rng, near=near)
                     _pop_in(g, sp, 0.55 + 0.25 * j, g.out_len - 0.15)
             from .moments import NO_LAUGH
-            if (not fun and emph_left and g.punch is not None and g.scene not in NO_LAUGH and g.punch + 0.8 < g.out_len
+            if (not fun and emph_left and g.punch_kind in ("laugh", "cheer") and g.scene not in NO_LAUGH
+                    and g.punch + 0.8 < g.out_len
                     and not any(os.path.basename(o[0]).startswith("auto_") for o in g.overlays)):
-                from .moments import EMPH
-                from .moments import SCENE_EMPH
-                base_words = SCENE_EMPH.get(g.scene) or EMPH.get(st.get("moments_tone", "family"), EMPH["family"])
-                words = [x for x in base_words
-                         if x not in emph_used] or EMPH["family"]
+                # only on a laugh / cheer that is really heard
+                from .moments import EMPH, SCENE_EMPH
+                tone = st.get("moments_tone", "family")
+                if g.punch_kind == "laugh":
+                    base_words = EMPH["laugh_" + tone] if "laugh_" + tone in EMPH else EMPH["laugh_family"]
+                else:
+                    base_words = SCENE_EMPH.get(g.scene) or EMPH["cheer"]
+                words = [x for x in base_words if x not in emph_used] or base_words
                 wtxt = str(fun_rng.choice(words))
                 emph_used.add(wtxt)
                 ep = text.emphasis(os.path.join(wd, f"emph_{i}.png"), W, H, st, wtxt, fun_rng)

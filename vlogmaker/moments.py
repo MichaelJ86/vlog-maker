@@ -36,10 +36,10 @@ HOLIDAY = {
 
 TIME = {   # opening line of a day, by time of day
     "dawn": ["*새벽* 공기", "조용한 *새벽*"],
-    "morning": ["좋은 *아침*", "햇살 가득한 *아침*", "일어나자마자 *신난* 아침", "느긋한 *아침* 시간"],
+    "morning": ["좋은 *아침*", "느긋한 *아침* 시간"],
     "noon": ["한낮의 *기록*", "나른한 *오후*", "오후의 *소소한* 행복"],
-    "evening": ["노을 지는 *저녁*", "하루를 *마무리*하는 저녁", "저녁 먹고 *한숨 돌리기*"],
-    "night": ["오늘 밤도 *포근하게*", "잠들기 전 *마지막 놀이*", "깊어가는 *밤*"],
+    "evening": ["하루를 *마무리*하는 저녁", "오늘의 *저녁* 기록"],
+    "night": ["오늘 밤도 *포근하게*", "깊어가는 *밤*"],
 }
 WEEKEND = ["기다리던 *주말*", "늦잠 자도 되는 *주말*", "주말은 *가족*이랑"]
 WEEKDAY = {0: ["월요일도 *힘내자*"], 4: ["불금엔 *우리끼리*"]}
@@ -79,13 +79,15 @@ for _k, _v in _MONO.items():
     MOOD[_k] = MOOD[_k] + _v
 TIME["morning"] += ["(아침부터 *분주분주*..)", "오늘도 *좋은 하루* 시작~"]
 TIME["noon"] += ["점심 먹고 *나른나른*..", "(오후엔 *뭐 하지*~)"]
-TIME["evening"] += ["(벌써 *저녁*이라니..)", "하늘 색이 *너무 예뻐*♥"]
+TIME["evening"] += ["(벌써 *저녁*이라니..)"]
 TIME["night"] += ["(오늘의 *마지막* 기록..)", "밤이 *깊어가는* 중~"]
 TIME["dawn"] += ["(다들 *자는 시간*..)"]
 
 # big reaction words that pop in at a laugh / cheer (1-3 a minute, like the reference vlogs)
-EMPH = {"family": ["ㅋㅋㅋㅋㅋ", "빵-!", "대박", "꺄르르", "ㅋㅋㅋ 아 진짜", "와아-!", "심쿵", "(빵 터짐)"],
-        "son": ["ㅋㅋㅋㅋㅋ", "꺄르르", "빵-!", "귀여워!!", "와아-!"]}
+# only used where laughter / cheering is really heard (sound.py)
+EMPH = {"laugh_family": ["ㅋㅋㅋㅋㅋ", "꺄르르", "ㅋㅋㅋ 아 진짜", "(빵 터짐)"],
+        "laugh_son": ["ㅋㅋㅋㅋㅋ", "꺄르르"],
+        "cheer": ["와아-!", "짝짝짝"]}
 
 
 # what is happening in the shot (vlogmaker/scene.py) -> lines that fit it
@@ -192,6 +194,8 @@ SCENE_EMPH.update({"pizza": ["냠냠", "꿀맛"], "chicken": ["냠냠", "꿀맛"
                    "dog": ["멍멍!", "귀여워!"], "cat": ["냥!", "심쿵"], "sledding": ["슝-!", "꺄-!"],
                    "kiss": ["쪽♥"], "hug": ["꼬옥♥"], "graduation": ["축하해!!", "짝짝짝"], "wedding": ["축하해요!!"]})
 NO_LAUGH = {"crying", "hospital", "sleeping", "nap"}     # never pop "ㅋㅋㅋ" here
+_ACTIVE_SCENES = {"sports", "soccer", "basketball", "taekwondo", "trampoline", "bed_jumping", "climbing", "bike",
+                  "playground", "kids_cafe", "amusement", "sledding", "ski", "dance", "sports_day", "park", "kite"}
 
 
 def scene_of(g, holiday_name=None):
@@ -207,22 +211,18 @@ def scene_of(g, holiday_name=None):
 
 
 # 아들자랑: cute / funny / proud-parent tone
-SON_MOOD = {
-    "laugh": ["웃음 *자동재생* 중", "이 웃음 *실화*냐", "우리 집 *개그맨*", "빵 터짐 *주의*", "웃음소리 *1등*"],
-    "action": ["에너지 *200%*", "*출동*!", "멈추지 않는 *귀요미*", "오늘도 *풀파워*", "체력 *무한 충전*"],
-    "closeup": ["귀여움 *주의*", "*심쿵* 3초 전", "이 볼살 *실화*?", "표정 *부자*", "*킹*받게 귀여워",
-                "얼굴에 *귀여움* 묻었어"],
-    "crowd": ["*인기* 폭발", "모두의 *아이돌*", "가족들 *시선 집중*"],
-    "calm": ["오늘도 *귀여움* 업데이트", "우리 집 *보물* 1호", "*존재*가 귀여움", "보고만 있어도 *흐뭇*",
-             "사랑 *듬뿍* 받는 중", "이 구역 *귀요미*", "오늘의 *주인공*"],
-    "night_calm": ["꿈나라 *출발* 3초 전", "졸려도 *귀여움*", "자기 싫은 *밤*"],
+SON_MOOD = {   # each kind is only used with evidence (see add())
+    "laugh": ["웃음 *자동재생* 중", "빵 터짐 *주의*", "꺄르르 *웃음 폭탄*"],
+    "action": ["오늘도 *전력질주*", "에너지 *200%*", "멈추지 않는 *귀요미*"],
+    "closeup": ["귀여움 *주의*", "*심쿵* 3초 전", "이 볼살 *실화*?", "얼굴에 *귀여움* 묻었어"],
+    "crowd": ["가족들 *시선 집중*", "모두의 *아이돌*"],
 }
 SON_TIME = {
     "dawn": ["벌써 *기상*?!"],
-    "morning": ["*기상*! 오늘도 귀여움 출근", "굿모닝 *귀요미*", "아침부터 *신남*"],
-    "noon": ["오후의 *개구쟁이*", "낮잠은 *거부*합니다"],
-    "evening": ["저녁에도 *쌩쌩*", "저녁 먹고 *2차 놀이*"],
-    "night": ["자기 싫은 *밤*", "밤에도 *귀여움* 풀가동"],
+    "morning": ["굿모닝 *귀요미*", "오늘도 *귀여움* 출근"],
+    "noon": ["오후의 *기록*", "오늘 오후는 *뭐 하지*?"],
+    "evening": ["오늘의 *저녁* 기록"],
+    "night": ["오늘의 *밤* 기록"],
 }
 
 WORDS = [   # (words heard, line)
@@ -248,7 +248,7 @@ def holiday(d):
 
 
 def _tod(h):
-    return ("dawn" if h < 6 else "morning" if h < 11 else "noon" if h < 17 else
+    return ("dawn" if h < 6 else "morning" if h < 11 else "noon" if h < 18 else
             "evening" if h < 20 else "night")
 
 
@@ -270,6 +270,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
     mood_bank = SON_MOOD if tone == "son" else MOOD
     time_bank = SON_TIME if tone == "son" else TIME
     used_lines = set()
+    kind_used = {}
     out = 0
 
     def pick(cands):
@@ -352,22 +353,33 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
             if not line and sc in SCENE and (sc in NO_LAUGH or rng.random() < 0.85):
                 line = pick(SCENE[sc])
             if not line:
-                loud = _window(c, "loud", g.start, g.start + g.src_len, step)
-                mot = _window(c, "motion", g.start, g.start + g.src_len, step)
-                base = float(np.median(c.metrics["loud"])) if c.metrics and len(c.metrics.get("loud", [])) else 0
+                # a mood line only with evidence: laughter really heard, running seen / heard,
+                # several faces, a close face. 아들자랑 says nothing otherwise (no filler).
+                from . import sound
+                s_, e_ = g.start, g.start + g.src_len
+                mot = _window(c, "motion", s_, e_, step)
                 faces = c.faces or [0, 0]
                 night = c.time.hour >= 20 or c.time.hour < 5
-                if loud is not None and len(loud) and float(loud.max()) > base + 12:
+                active = sc in _ACTIVE_SCENES or sound.heard(c, "run", s_, e_)
+                if sound.heard(c, "laugh", s_, e_) and sc not in NO_LAUGH and getattr(g, "punch", None) is None:
                     kind = "laugh"
-                elif mot is not None and len(mot) and float(np.mean(mot)) > 9:
+                elif active and mot is not None and len(mot) and float(np.mean(mot)) > 9:
                     kind = "action"
                 elif faces[0] >= 2.5:
                     kind = "crowd"
                 elif faces[1] >= 0.22:
                     kind = "closeup"
-                else:
+                elif tone != "son" and sc not in SCENE:     # a known scene never gets a vague line
                     kind = "night_calm" if night else "calm"
-                line = pick(mood_bank[kind]) or pick(mood_bank["calm"])
+                else:
+                    kind = None
+                if tone == "son" and getattr(g, "punch", None) is not None:
+                    kind = None        # the reaction (ㅋㅋㅋ / 앗!) says it already
+                if kind and kind_used.get(kind, 0) >= (2 if kind in ("calm", "laugh") else 1):
+                    kind = None        # the same kind of line once (calm twice) per video
+                if kind:
+                    kind_used[kind] = kind_used.get(kind, 0) + 1
+                    line = pick(mood_bank[kind]) or (pick(mood_bank["calm"]) if "calm" in mood_bank else None)
         if line:
             g.caption = line
             g.auto_caption = True
