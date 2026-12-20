@@ -333,10 +333,11 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     beat = 60.0 / bpm
     segs = []
     used = {c.path: [] for c in clips}
+    short = target <= 25      # 10 / 20 second clips: no collage, cards, ending or cookie
 
     # ---- intro: highlight collage, cells pop in one by one on the beat
     teaser = []
-    n_cells = 4 if len(clips) >= 2 and st.get("intro_collage", True) else 0
+    n_cells = 4 if len(clips) >= 2 and st.get("intro_collage", True) and not short else 0
     col_len = max(4.0, 7 * beat)
     cand = []
     for c in clips:
@@ -363,7 +364,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     segs += teaser
 
     # ---- title shot: calm, sharp moment
-    title_len = max(3.2, st["title_beats"] * beat)
+    title_len = 2.6 if short else max(3.2, st["title_beats"] * beat)
     best = None
     teaser_spans = {}
     for g in teaser:
@@ -398,7 +399,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
 
     # ---- body: budget per clip, best windows, chronological
     intro_len = sum(g.out_len for g in segs)
-    body_target = max(10.0, target - intro_len - 7.0)
+    body_target = max(4.0, target - intro_len - 0.8) if short else max(10.0, target - intro_len - 7.0)
     # lots of clips (a whole year...)? keep the best ones, spread over the period
     avg_shot = float(np.mean(st["cut_beats"])) * beat
     max_clips = max(3, int(body_target / avg_shot * 0.85))
@@ -498,7 +499,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     # a polaroid "photo" freezes the first moment of every new day / month
     out_body = []
     for g in body:
-        if g.chapter and date_cards:
+        if g.chapter and date_cards and not short:
             card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
             card.layout = "card"
             card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
@@ -510,8 +511,17 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             g.trans = ("dissolve", 0.45)
         out_body.append(g)
     body = out_body
+    if short:     # too short for day labels and white flashes
+        for g in body:
+            g.chapter = False
+            if g.trans[0] == "fadewhite":
+                g.trans = ("dissolve", float(st.get("dissolve", 0.35)))
     segs += body
 
+    if short:
+        if segs:
+            segs[-1].fade_out = ("black", 0.6)
+        return segs
     # ---- ending: a recap collage of moments from the whole video, fade to black
     end_len = max(5.0, st["ending_beats"] * beat)
     singles = [g for g in body if g.kind == "body" and g.layout == "single" and g.speed == 1
