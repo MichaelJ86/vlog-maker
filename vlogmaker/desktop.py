@@ -109,6 +109,24 @@ def icon_path():
 
 
 # ------------------------------------------------------------------ background jobs
+class FxButton(QPushButton):
+    """Effect button that tells the window when the mouse is over it (to show its preview)."""
+    hovered = Signal(int)
+    left = Signal()
+
+    def __init__(self, text, n):
+        super().__init__(text)
+        self.n = n
+
+    def enterEvent(self, e):
+        self.hovered.emit(self.n)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.left.emit()
+        super().leaveEvent(e)
+
+
 class ThumbSignals(QObject):
     done = Signal(str, str, object)   # path, thumb path, clip info (or error str)
 
@@ -312,7 +330,7 @@ class Main(QMainWindow):
         # per-clip effect (situation / emotion) — one click
         from . import expr
         from PySide6.QtWidgets import QButtonGroup, QGridLayout
-        eh = QLabel("선택한 영상 연출 (영상 사진을 누르고 고르세요. 여러 개를 골라도 돼요)")
+        eh = QLabel("선택한 영상 연출 (영상 사진을 누르고 고르세요. 버튼에 마우스를 올리면 어떤 연출인지 보여요)")
         ll.addWidget(eh)
         grid = QGridLayout()
         grid.setSpacing(4)
@@ -320,7 +338,10 @@ class Main(QMainWindow):
         self.fx_group.setExclusive(True)
         self.fx_keys = list(expr.PRESETS)
         for n, key in enumerate(self.fx_keys):
-            b = QPushButton(expr.PRESETS[key][0])
+            b = FxButton(expr.PRESETS[key][0], n)
+            b.setToolTip(expr.PRESETS[key][2] or "")
+            b.hovered.connect(self.show_fx_preview)
+            b.left.connect(lambda: self.show_fx_preview(self.fx_group.checkedId()))
             b.setObjectName("fxchoice")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
@@ -329,6 +350,21 @@ class Main(QMainWindow):
         self.fx_group.button(0).setChecked(True)
         self.fx_group.idClicked.connect(self.on_effect)
         ll.addLayout(grid)
+        # what the effect looks like: example pictures + one line on when to use it
+        pv = QHBoxLayout()
+        self.fx_pics = []
+        for _ in range(4):
+            lb = QLabel()
+            lb.setFixedSize(104, 122)
+            lb.setScaledContents(True)
+            pv.addWidget(lb)
+            self.fx_pics.append(lb)
+        self.fx_desc = QLabel()
+        self.fx_desc.setWordWrap(True)
+        self.fx_desc.setObjectName("hint")
+        pv.addWidget(self.fx_desc, 1)
+        ll.addLayout(pv)
+        self.show_fx_preview(0)
         self.count = QLabel("")
         self.count.setObjectName("hint")
         ll.addWidget(self.count)
@@ -624,6 +660,24 @@ class Main(QMainWindow):
             self.caption.setText("")
             self.caption.setEnabled(len(its) == 1)
 
+    def show_fx_preview(self, n):
+        from . import expr
+        if n is None or n < 0 or n >= len(self.fx_keys):
+            return
+        key = self.fx_keys[n]
+        label, moves, desc = expr.PRESETS[key]
+        for j, lb in enumerate(self.fx_pics):
+            p = os.path.join(BASE, "assets", "fx", f"{key}_{j}.jpg")
+            if j < len(moves) and os.path.exists(p):
+                lb.setPixmap(QPixmap(p))
+                lb.show()
+            else:
+                lb.clear()
+                lb.hide()
+        many = len(moves) > 1
+        self.fx_desc.setText(f"<b>{label}</b><br>{desc or ''}" +
+                             ("<br>(그림 중 하나가 그 장면에 붙어요)" if many else ""))
+
     def on_effect(self, n):
         its = self.list.selectedItems()
         if not its:
@@ -631,6 +685,7 @@ class Main(QMainWindow):
             self.fx_group.button(0).setChecked(True)
             return
         key = self.fx_keys[n]
+        self.show_fx_preview(n)
         for it in its:
             k = it.data(Qt.UserRole)
             self.clips[k]["effect"] = key

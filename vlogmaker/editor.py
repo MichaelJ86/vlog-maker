@@ -333,7 +333,8 @@ def select_clips(clips, k, rng):
     return out
 
 
-def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True, date_cards=True):
+def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True, date_cards=True,
+         include_all=False):
     beat = 60.0 / bpm
     segs = []
     used = {c.path: [] for c in clips}
@@ -414,7 +415,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     # lots of clips (a whole year...)? keep the best ones, spread over the period
     avg_shot = float(np.mean(st["cut_beats"])) * beat
     max_clips = max(3, int(body_target / avg_shot * 0.85))
-    pool = select_clips(clips, max_clips, rng) if len(clips) > max_clips else clips
+    # include_all (automatic length, a normal number of clips): every clip the user added is used
+    pool = select_clips(clips, max_clips, rng) if len(clips) > max_clips and not include_all else clips
     weights = np.array([c.duration ** 0.6 for c in pool])
     budgets = body_target * weights / weights.sum()
     body = []
@@ -931,7 +933,7 @@ _THINK = {"food": ["(뭐부터 먹지..?)", "(한 입만 더..)", "(맛있다..�
           "game": ["(제발 뽑혀라..)", "(조금만 더..)", "(이번엔 꼭..!)"],
           "sad": ["(토닥토닥..)", "(속상했구나..)"],
           "any": ["(무슨 생각 할까?)", "(헤헤..)", "(오늘 최고야!)", "(또 하고 싶다..)"]}
-_SFX = {"food": ["냠냠", "꿀맛!", "한 입!", "오물오물"], "active": ["슝~", "점프!", "영차!", "씽씽~", "후다닥"],
+_SFX = {"food": ["냠냠", "꿀맛!", "한 입!", "오물오물"], "active": ["슝~", "점프!", "영차!", "씽씽~"],
         "water": ["첨벙!", "보글보글", "촤악~"], "focus": ["열공!", "쓱쓱", "꼼지락"], "want": ["두근두근"], "game": ["제발~!", "두근두근"],
         "party": ["짠!", "축하해!", "빠밤!"], "any": ["뿅!", "짠!", "헤헷"]}
 
@@ -957,9 +959,17 @@ def _motion(g):
     if m is None or not len(m):
         return 0.0
     i0 = int(g.start / analyze.STEP)
-    i1 = max(i0 + 1, int((g.start + g.src_len) / analyze.STEP))
-    w = m[i0:i1]
+    w = m[i0:max(i0 + 1, int((g.start + g.src_len) / analyze.STEP))]
     return float(np.mean(w)) if len(w) else 0.0
+
+
+def _motion_hi(clips):
+    """A shot moves 'a lot' above the 85th percentile of the motion in all the clips."""
+    allm = [c.metrics["motion"] for c in clips if c.metrics and len(c.metrics.get("motion", []))]
+    return float(np.percentile(np.concatenate(allm), 85)) if allm else 1e9
+
+
+_RIDE = {"playground", "amusement", "sledding", "ski", "bike"}
 
 
 def _auto_move(g, fc, big, grp, state):
@@ -977,9 +987,18 @@ def _auto_move(g, fc, big, grp, state):
     if k == "cheer":
         return "react:cheer", g.punch
     s, e = g.start, g.start + g.src_len
-    running = sound.heard(g.clip, "run", s, e) or (grp == "active" and _motion(g) > 10)
-    if running and g.speed == 1 and used.get("dash", 0) < 2:
-        return "dash", 0.3
+    # running: the child must really move across the frame (face followed over several
+    # frames), so the speed lines and the word can trail behind in the right direction
+    if g.speed == 1 and g.out_len >= 2.5 and used.get("dash", 0) < 2 and grp in ("active", "any"):
+        from . import expr
+        W_, H_ = state["size"]
+        r = expr.run_direction(g.clip, s + 0.2, min(e, s + 3.2), W_, H_)
+        if r:
+            state["dash_dir"], state["dash_fc"] = r[1], r[2]
+            return "dash", max(0.2, r[0])
+    # a ride (swing, slide, sled): the whole picture rushes -> a little 휭~ in a corner
+    if g.scene in _RIDE and g.speed == 1 and used.get("wind", 0) < 1 and _motion(g) > state.get("motion_hi", 1e9):
+        return "wind", 0.4
     if g.scene in ("sleeping", "nap") and used.get("zzz", 0) < 1:
         return "zzz", 0.6
     if g.scene == "crying" and fc and sound.heard(g.clip, "cry", s, e) and used.get("tears", 0) < 1:
@@ -1046,8 +1065,14 @@ def _express(g, i, W, H, st, wd, rng, state):
         elif arg == "marks" and fc:
             _pop_in(g, expr.surprise_marks(P("marks"), W, H, fc), tp, r_end, "boing")
     elif name == "dash":
-        frames = expr.dash_frames(wd, str(i), W, H, st, rng, pick(["쌩~", "슝~", "후다닥"]), fc)
-        _anim(g, frames, tm, min(end, tm + 1.8), 12, "zing")
+        d = state.pop("dash_dir", None)
+        dfc = state.pop("dash_fc", None) or fc
+        frames = expr.dash_frames(wd, str(i), W, H, st, rng, pick(["쌩~", "슝~"]), dfc,
+                                  left=(d == "left") if d else None)
+        _anim(g, frames, tm, min(end, tm + 1.4), 12, "zing")
+    elif name == "wind":
+        _pop_in(g, expr.wind(P("wind"), W, H, st, rng, pick(["휭~", "씽~", "휘잉~"]), fc), tm,
+                min(end, tm + 2.0), "zing")
     elif name == "crown":
         _pop_in(g, expr.crown(P("crown"), W, H, (fc[0], fc[1] - fc[3] * 0.2, fc[2], fc[3])), tm, end, "sparkle")
     elif name == "blush":
@@ -1367,6 +1392,11 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         max_len = st["max_length"] if len(clips) <= 40 else st.get("max_length_many", 300)
         target = np.clip(total * st["target_ratio"], st["min_length"], max_len)
     target = float(min(target, total * 0.9 + 12))
+    # automatic length with a normal number of clips: make it long enough for every clip
+    include_all = not length and len(clips) <= 40
+    if include_all:
+        per = max(float(st.get("min_shot", 4.0)), 4.0) + 0.6
+        target = max(target, min(len(clips) * per + (8 if target <= 25 else 14), total * 0.9 + 12))
 
     mchoice = _auto_music(clips, st, seed, target) if music_choice in (None, "", "auto") else music_choice
     if isinstance(mchoice, str) and mchoice.startswith("lib:"):     # a song folder chosen in the app
@@ -1389,7 +1419,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
 
     captions = read_captions(captions_file)
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
-                    time_chips=time_chips, date_cards=date_cards)
+                    time_chips=time_chips, date_cards=date_cards, include_all=include_all)
     from . import moments as _mom
     for g in segs:
         if g.kind == "body":
@@ -1438,7 +1468,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         fun_rng = np.random.default_rng(seed + 7)
         emph_left = max(1, int(round(total_len / 60 * 2))) if st.get("emphasis") else 0
         emph_used = set()
-        xstate = {"last": -9, "gap": int(st.get("expr_gap", 2)), "used": {}}
+        xstate = {"last": -9, "gap": int(st.get("expr_gap", 2)), "used": {}, "size": (W, H),
+                  "motion_hi": _motion_hi(clips)}
         for i, g in enumerate(segs):
             if g.kind == "title":
                 p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle)

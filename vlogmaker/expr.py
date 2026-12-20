@@ -449,30 +449,92 @@ def _star5(d, cx, cy, r, fill):
 # situations / emotions the user can pick per clip: key -> (button label, moves, extra)
 # moves are drawn 2 at a time; "react:<kind>" also triggers a punch-in zoom with the reaction
 
+def run_direction(clip, s, e, W, H, n=7):
+    """Is the child really running across the frame between s and e (clip seconds)?
+    Follows the face over n frames: it must move sideways steadily (>= 18% of the width, the
+    same way all along) without just growing (running at the camera) or jumping around.
+    Returns (t_start_in_shot, "left"/"right", face box) or None."""
+    pts = []
+    for k in range(n):
+        t = s + (e - s) * k / (n - 1)
+        fc = face(clip, t, W, H)
+        if fc is not None:
+            pts.append((t, fc[0] + fc[2] / 2, fc[3], fc))
+    if len(pts) < 4:
+        return None
+    xs = np.array([p[1] for p in pts])
+    hs = np.array([p[2] for p in pts])
+    dx = np.diff(xs)
+    total = xs[-1] - xs[0]
+    if abs(total) < W * 0.18 or hs.max() > hs.min() * 1.7:
+        return None
+    same = np.sum(np.sign(dx) == np.sign(total)) / len(dx)
+    if same < 0.75 or np.abs(dx).max() > W * 0.45:      # back and forth, or a face-detector jump
+        return None
+    k0 = int(np.argmax(np.sign(dx) == np.sign(total)))
+    return pts[k0][0] - s, ("right" if total > 0 else "left"), pts[k0][3]
+
+
+def wind(path, W, H, st, rng, word="휭~", fc=None):
+    """휭~ / 씽~: a few curly wind strokes and a word in a top corner, away from the faces
+    (a swing, a slide, a sled ride: the whole picture rushes, nobody runs across)."""
+    p = _Pic(W, H)
+    right = fc is None or (fc[0] + fc[2] / 2) < W / 2          # the side without the face
+    x = W * (0.74 if right else 0.26)
+    y = H * 0.12
+    if fc is not None and fc[1] < H * 0.25 and abs(fc[0] + fc[2] / 2 - x) < W * 0.25:
+        y = H * 0.5
+    x, y = _clamp(p, x, y)
+    sgn = 1 if right else -1
+    for k in range(3):        # swooshes trailing the word
+        cx = x - sgn * (W * 0.18 + k * 30 * p.s)
+        cy = y + (k - 1) * 70 * p.s
+        r = (60 + 15 * k) * p.s
+        box = [cx - r * 2, cy - r, cx + r * 2, cy + r]
+        a0, a1 = (200, 340) if right else (200, 340)
+        p.d.arc(box, a0, a1, fill=(60, 70, 95, 120), width=int(14 * p.s))
+        p.d.arc(box, a0, a1, fill=(255, 255, 255, 240), width=int(8 * p.s))
+        tip = (cx + sgn * r * 2 * 0.94, cy - r * 0.35)
+        p.d.ellipse([tip[0] - 9 * p.s, tip[1] - 9 * p.s, tip[0] + 9 * p.s, tip[1] + 9 * p.s],
+                    fill=(255, 255, 255, 240))
+    _word(p, st, (x, y), word, 160, SKY, WHITE, 13, -6 * sgn)
+    return p.save(path, blur=False)
+
+
 def dash_frames(wd, tag, W, H, st, rng, word="쌩~", fc=None, n=4, left=None):
     """쌩~: horizontal speed lines streaming past the running child and a stretched word
     trailing behind (manga dash). n frames with the lines sliding, for a little animation."""
+    trail = left is not None and fc is not None    # direction known: lines trail behind the child
     if left is None:
         left = bool(rng.random() < 0.5)          # which way the child runs (word trails behind)
-    cy = (fc[1] + fc[3] * 0.5) if fc else H * 0.45
+    cy = (fc[1] + fc[3] * 1.4) if fc else H * 0.45     # around the body, not just the face
     band = H * 0.42
+    fx_ = (fc[0] + fc[2] / 2) if fc else W / 2
+    half = max(W * 0.12, fc[2] * 0.9) if fc else W * 0.36      # no face found: edges only
+    clear = (fx_ - half, fx_ + half)
     lines = []
-    for _ in range(34):
+    for _ in range(34 if not trail else 22):
         y = cy + rng.uniform(-band / 2, band / 2)
         ln = W * rng.uniform(0.16, 0.34)
         th = min(W, H) / 1080 * rng.uniform(5, 14)
-        x = rng.uniform(-0.12, 0.24) * W if rng.random() < 0.5 else rng.uniform(0.76, 1.0) * W - ln
+        if trail:        # right behind the child
+            gap = W * rng.uniform(0.02, 0.4)
+            x = clear[1] + gap if left else clear[0] - gap - ln
+        else:
+            x = rng.uniform(-0.12, 0.24) * W if rng.random() < 0.5 else rng.uniform(0.76, 1.0) * W - ln
         lines.append((y, ln, th, x))
-    fx_ = (fc[0] + fc[2] / 2) if fc else W / 2
-    half = max(W * 0.2, (fc[2] * 1.4) if fc else 0)
-    clear = (fx_ - half, fx_ + half)
     out = []
     for k in range(n):
         p = _Pic(W, H)
         sh = (1 if left else -1) * k * W * 0.05      # lines streaming backwards
         for y, ln, th, x in lines:
             x0, x1 = x + sh, x + sh + ln
-            if x0 < clear[1] and x1 > clear[0]:        # never across the child
+            if trail:        # lines only behind the child (it runs away from them)
+                if left:
+                    x0 = max(x0, clear[1])
+                else:
+                    x1 = min(x1, clear[0])
+            elif x0 < clear[1] and x1 > clear[0]:        # never across the child
                 if x0 < clear[0]:
                     x1 = clear[0]
                 else:
@@ -483,7 +545,7 @@ def dash_frames(wd, tag, W, H, st, rng, word="쌩~", fc=None, n=4, left=None):
             p.d.rounded_rectangle([box[0] - 2 * p.s, box[1] - 2 * p.s, box[2] + 2 * p.s, box[3] + 2 * p.s],
                                   radius=th / 2 + 2 * p.s, fill=(60, 70, 95, 120))
             p.d.rounded_rectangle(box, radius=th / 2, fill=(255, 255, 255, 235))
-        wx = W * (0.72 if left else 0.28)
+        wx = (clear[1] + W * 0.16 if left else clear[0] - W * 0.16) if trail else W * (0.72 if left else 0.28)
         wy = max(H * 0.14, cy - band * 0.62)
         x, y = _clamp(p, wx, wy)
         _word(p, st, (x, y), word, 175, SKY, WHITE, 14, -8 if left else 8)
@@ -492,27 +554,28 @@ def dash_frames(wd, tag, W, H, st, rng, word="쌩~", fc=None, n=4, left=None):
 
 
 PRESETS = {
-    "auto": ("자동", [], None),
-    "none": ("연출 없음", [], None),
-    "laugh": ("웃음 빵", ["react:laugh", "sfx:laugh", "hearts"], None),
-    "shock": ("깜짝 놀람", ["react:shock", "react:marks", "sfx:shock"], None),
-    "heart": ("심쿵", ["blush", "hearts", "sparkle_eyes"], None),
-    "food": ("먹방", ["sfx:food", "hearts", "blush", "thought:food"], None),
-    "sleepy": ("졸려요", ["zzz", "thought:sleepy", "blush"], None),
-    "sad": ("속상해", ["gloom", "tears", "thought:sad"], None),
-    "excited": ("신남 폭발", ["sfx:active", "sticker:notes"], None),
-    "run": ("쌩~ 달리기", ["dash"], None),
-    "focus": ("집중", ["thought:focus", "sparkle_eyes", "stamp"], None),
-    "want": ("갖고 싶어", ["sweat", "thought:want", "sparkle_eyes"], None),
-    "birthday": ("생일 축하", ["crown", "tada", "sticker:balloons", "hearts"], None),
-    "gift": ("선물 개봉", ["tada", "sparkle_eyes", "sfx:party"], None),
-    "praise": ("칭찬해요", ["stamp", "crown", "sticker:sparkles"], None),
-    "star": ("주인공 등장", ["spotlight", "dudung", "crown"], None),
-    "silly": ("엉뚱 황당", ["question", "sweat", "sfx:silly"], None),
-    "shy": ("부끄부끄", ["blush", "sfx:shy", "hearts"], None),
-    "angry": ("귀여운 화남", ["vein", "sfx:angry", "gloom"], None),
-    "love": ("사랑해", ["hearts", "blush", "sticker:hearts"], None),
-    "water": ("물놀이", ["sfx:water", "sticker:bubbles"], None),
-    "winter": ("겨울", ["sticker:snow", "sfx:winter"], None),
-    "dizzy": ("어질어질", ["dizzy", "question", "sfx:dizzy"], None),
+    "auto": ("자동", [], "소리와 장면을 보고 꼭 맞을 때만 하나 붙여요. 근거가 없으면 안 붙여요."),
+    "none": ("연출 없음", [], "이 영상에는 아무 연출도 안 붙여요."),
+    "laugh": ("웃음 빵", ["react:laugh", "sfx:laugh", "hearts"], "웃는 순간: ㅋㅋㅋ, 푸하하 글자, 하트 중 하나."),
+    "shock": ("깜짝 놀람", ["react:shock", "react:marks", "sfx:shock"], "놀라는 순간: '헉!' 뾰족 말풍선, 머리 위 깜짝 표시, '앗!' 글자 중 하나."),
+    "heart": ("심쿵", ["blush", "hearts", "sparkle_eyes"], "귀여운 순간: 볼 발그레, 하트 뿅뿅, 눈 반짝 중 하나."),
+    "food": ("먹방", ["sfx:food", "hearts", "blush", "thought:food"], "먹는 장면: 냠냠 글자, 하트, 볼 발그레, '(맛있다..♥)' 생각 풍선 중 하나."),
+    "sleepy": ("졸려요", ["zzz", "thought:sleepy", "blush"], "졸린 장면: Zzz, '(5분만 더..)' 생각 풍선, 볼 발그레 중 하나."),
+    "sad": ("속상해", ["gloom", "tears", "thought:sad"], "속상한 장면: 시무룩 그늘, 눈물, '(속상했구나..)' 생각 풍선 중 하나."),
+    "excited": ("신남 폭발", ["sfx:active", "sticker:notes"], "신나는 장면: 슝~ 점프! 같은 글자나 음표 중 하나."),
+    "wind": ("휭~ 바람", ["wind"], "그네, 미끄럼틀, 썰매처럼 화면 전체가 휙 움직일 때: 구석에 '휭~' 바람 글자."),
+    "run": ("쌩~ 달리기", ["dash"], "달려가는 장면: 옆으로 지나가는 속도선과 '쌩~' 글자."),
+    "focus": ("집중", ["thought:focus", "sparkle_eyes", "stamp"], "집중하는 장면: '(집중 중..)' 생각 풍선, 눈 반짝, 칭찬 도장 중 하나."),
+    "want": ("갖고 싶어", ["sweat", "thought:want", "sparkle_eyes"], "갖고 싶어하는 장면: 땀방울, '(갖고 싶다..)' 생각 풍선, 눈 반짝 중 하나."),
+    "birthday": ("생일 축하", ["crown", "tada", "sticker:balloons", "hearts"], "생일: 머리 위 왕관, '짠!' 말풍선, 풍선, 하트 중 하나."),
+    "gift": ("선물 개봉", ["tada", "sparkle_eyes", "sfx:party"], "선물 여는 장면: '우와!' 말풍선, 눈 반짝, '짠!' 글자 중 하나."),
+    "praise": ("칭찬해요", ["stamp", "crown", "sticker:sparkles"], "잘했을 때: 칭찬 도장, 왕관, 반짝이 중 하나."),
+    "star": ("주인공 등장", ["spotlight", "dudung", "crown"], "주인공 등장: 주변을 어둡게 하는 조명, '두둥!' 집중선, 왕관 중 하나."),
+    "silly": ("엉뚱 황당", ["question", "sweat", "sfx:silly"], "엉뚱한 순간: 머리 위 ???, 땀방울, '엥?' 글자 중 하나."),
+    "shy": ("부끄부끄", ["blush", "sfx:shy", "hearts"], "부끄러울 때: 볼 발그레, '부끄' 글자, 하트 중 하나."),
+    "angry": ("귀여운 화남", ["vein", "sfx:angry", "gloom"], "귀엽게 화났을 때: 빠직 표시, '흥!' 글자, 시무룩 그늘 중 하나."),
+    "love": ("사랑해", ["hearts", "blush", "sticker:hearts"], "사랑스러운 순간: 하트 뿅뿅, 볼 발그레, 하트 스티커 중 하나."),
+    "water": ("물놀이", ["sfx:water", "sticker:bubbles"], "물놀이: '첨벙!' 글자나 물방울 스티커 중 하나."),
+    "winter": ("겨울", ["sticker:snow", "sfx:winter"], "겨울·눈: 눈송이 스티커나 '추워~' 글자 중 하나."),
+    "dizzy": ("어질어질", ["dizzy", "question", "sfx:dizzy"], "어지러울 때: 머리 위 도는 별, ???, '어질어질' 글자 중 하나."),
 }
