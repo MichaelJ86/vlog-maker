@@ -1,9 +1,9 @@
-"""Build 브이로그메이커.exe (Windows) with PyInstaller.
+"""Build VLogMaker.exe (Windows) with PyInstaller.
 
     python build_exe.py
 
-The result is the folder dist\\브이로그메이커\\ : copy that whole folder anywhere
-and double-click 브이로그메이커.exe. Python is not needed on that PC.
+The result is the folder dist\\VLogMaker\\ : copy that whole folder anywhere
+and double-click VLogMaker.exe. Python is not needed on that PC.
 """
 import importlib.util
 import os
@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME = "브이로그메이커"
+NAME = "VLogMaker"
 
 
 def main():

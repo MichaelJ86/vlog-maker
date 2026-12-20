@@ -13,7 +13,7 @@ import zipfile
 
 from .paths import BASE, WORK_DIR
 
-KEEP = {"작업", "결과물", ".git", "dist", "build", "오류기록.txt", "update.json"}
+KEEP = {"작업", "결과물", "음악", ".git", "dist", "build", "오류기록.txt", "update.json"}
 ADD_ONLY = {"bgm"}
 
 

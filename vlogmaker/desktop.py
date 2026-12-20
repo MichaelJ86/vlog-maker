@@ -1,4 +1,4 @@
-"""브이로그 메이커 – Windows desktop window (PySide6 / Qt).
+"""VLog Maker – Windows desktop window (PySide6 / Qt).
 
 * drag & drop video files or whole folders onto the window
 * Ctrl+V pastes videos copied in Explorer (or a folder path copied as text)
@@ -125,6 +125,10 @@ class MusicPreview(QThread):
             if not os.path.exists(path):
                 st, _ = music.generate(self.choice, 30, seed=1)
                 music.write_wav(path, st)
+        elif str(self.choice).startswith("lib:"):
+            import numpy as np
+            from . import musiclib
+            path = musiclib.pick(np.random.default_rng(), folder=self.choice[4:]) or ""
         else:
             path = os.path.join(BGM_DIR, self.choice)
         self.ready.emit(path)
@@ -191,7 +195,7 @@ def paths_from_mime(md):
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("브이로그 메이커")
+        self.setWindowTitle("VLog Maker")
         if icon_path():
             self.setWindowIcon(QIcon(icon_path()))
         self.resize(1280, 880)
@@ -207,7 +211,7 @@ class Main(QMainWindow):
         outer = QVBoxLayout(root)
         outer.setContentsMargins(18, 14, 18, 14)
         head = QHBoxLayout()
-        t = QLabel("브이로그 메이커")
+        t = QLabel("VLog Maker")
         t.setObjectName("title")
         head.addWidget(t)
         sub = QLabel("영상을 넣고 버튼 하나만 누르면 알아서 편집해 드려요")
@@ -560,7 +564,11 @@ class Main(QMainWindow):
 
     def fill_music(self, select=None):
         self.music.clear()
-        self.music.addItem("🎲 자동 (계절과 시간대에 맞게)", "auto")
+        from . import musiclib
+        lib = musiclib.folders()
+        self.music.addItem("🎲 자동 (음악 폴더에서 분위기 맞춰 고르기)" if lib else "🎲 자동 (계절과 시간대에 맞게)", "auto")
+        for folder, n in lib:
+            self.music.addItem(f"🎼 음악 폴더 · {folder} ({n}곡)", "lib:" + folder)
         for k, v in music.MOODS.items():
             self.music.addItem("🎵 " + v["label"], k)
         for f in music.list_user_music(BGM_DIR):
@@ -637,7 +645,7 @@ class Main(QMainWindow):
             return
         kw = self.collect()
         if not kw["inputs"]:
-            QMessageBox.information(self, "브이로그 메이커", "먼저 영상을 넣어주세요.")
+            QMessageBox.information(self, "VLog Maker", "먼저 영상을 넣어주세요.")
             return
         self.go.setEnabled(False)
         self.again_btn.setEnabled(False)
@@ -676,14 +684,14 @@ class Main(QMainWindow):
         except Exception as e:
             self.upd_btn.setEnabled(True)
             self.upd_btn.setText("최신 버전 받기")
-            QMessageBox.warning(self, "브이로그 메이커", f"인터넷에서 새 버전을 확인하지 못했어요.\n\n{e}")
+            QMessageBox.warning(self, "VLog Maker", f"인터넷에서 새 버전을 확인하지 못했어요.\n\n{e}")
             return
         if not newer:
             self.upd_btn.setEnabled(True)
             self.upd_btn.setText("최신 버전 받기")
-            QMessageBox.information(self, "브이로그 메이커", f"이미 최신 버전이에요. (버전 {loc})")
+            QMessageBox.information(self, "VLog Maker", f"이미 최신 버전이에요. (버전 {loc})")
             return
-        if QMessageBox.question(self, "브이로그 메이커",
+        if QMessageBox.question(self, "VLog Maker",
                                 f"새 버전 {rem} 이 있어요. (지금 {loc})\n받아서 바꿀까요? 끝나면 프로그램이 다시 켜져요.\n"
                                 "내 영상, 음악, 결과물은 그대로 둬요.") != QMessageBox.Yes:
             self.upd_btn.setEnabled(True)
@@ -709,7 +717,7 @@ class Main(QMainWindow):
             if isinstance(res, Exception):
                 self.upd_btn.setEnabled(True)
                 self.upd_btn.setText("최신 버전 받기")
-                QMessageBox.warning(self, "브이로그 메이커", f"업데이트 중 문제가 생겼어요.\n\n{res}")
+                QMessageBox.warning(self, "VLog Maker", f"업데이트 중 문제가 생겼어요.\n\n{res}")
                 return
             if res:      # new parts needed
                 self.status.setText("새 부품을 설치하는 중이에요... (몇 분 걸릴 수 있어요)")
@@ -730,8 +738,8 @@ class Main(QMainWindow):
 
     def _restart(self):
         from PySide6.QtCore import QProcess
-        QMessageBox.information(self, "브이로그 메이커", "업데이트 끝! 프로그램을 다시 켤게요.")
-        script = os.path.join(BASE, "브이로그 메이커.pyw")
+        QMessageBox.information(self, "VLog Maker", "업데이트 끝! 프로그램을 다시 켤게요.")
+        script = os.path.join(BASE, "VLog Maker.pyw")
         QProcess.startDetached(sys.executable, [script], BASE)
         QApplication.quit()
 
@@ -756,7 +764,7 @@ class Main(QMainWindow):
             alt = os.path.join(os.path.dirname(py), "python.exe")
             py = alt if os.path.exists(alt) else py
         if getattr(sys, "frozen", False):
-            QMessageBox.information(self, "브이로그 메이커",
+            QMessageBox.information(self, "VLog Maker",
                                     "exe 버전에서는 설치할 수 없어요. 폴더의 '자동자막_설치.bat' 을 실행한 뒤 exe 를 다시 만들어 주세요.")
             return
         self.subs_install.setEnabled(False)
@@ -778,7 +786,7 @@ class Main(QMainWindow):
             else:
                 log = "".join(self._pip_out)[-1500:]
                 self.status.setText("자동 자막 설치에 실패했어요.")
-                QMessageBox.warning(self, "브이로그 메이커", "자동 자막 설치에 실패했어요.\n\n" + log)
+                QMessageBox.warning(self, "VLog Maker", "자동 자막 설치에 실패했어요.\n\n" + log)
         proc.finished.connect(finished)
         proc.start(py, ["-m", "pip", "install", "faster-whisper"])
         self._pip_proc = proc
@@ -797,7 +805,7 @@ class Main(QMainWindow):
                             + f"\n{info['output']}")
         self.open_result()
         if str(info.get("subs_note") or "").startswith("자동 자막 실패"):
-            QMessageBox.information(self, "브이로그 메이커",
+            QMessageBox.information(self, "VLog Maker",
                                     "영상은 완성됐는데 자동 자막은 실패했어요.\n\n" + info["subs_note"][:800]
                                     + "\n\n자세한 내용: 작업\\자동자막_오류.txt")
 
@@ -809,7 +817,7 @@ class Main(QMainWindow):
             self.bar.setValue(0)
             return
         self.status.setText("문제가 생겼어요.")
-        QMessageBox.warning(self, "브이로그 메이커", "편집 중에 문제가 생겼어요.\n\n" + msg)
+        QMessageBox.warning(self, "VLog Maker", "편집 중에 문제가 생겼어요.\n\n" + msg)
 
     def open_result(self):
         if self.last:
@@ -837,6 +845,19 @@ def main():
         updater.cleanup()      # leftovers of renamed / removed files
     except Exception:
         pass
+    if sys.platform == "win32":   # program renamed: swap the old desktop icon for the new one
+        try:
+            desk = os.path.join(os.path.expanduser("~"), "Desktop")
+            import ctypes.wintypes
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf) == 0:
+                desk = buf.value
+            if os.path.exists(os.path.join(desk, "브이로그 메이커.lnk")) and \
+                    not os.path.exists(os.path.join(desk, "VLog Maker.lnk")):
+                import runpy
+                runpy.run_path(os.path.join(BASE, "make_shortcut.py"), run_name="__main__")
+        except Exception:
+            pass
     if sys.platform == "win32":
         try:  # own taskbar icon instead of python's
             import ctypes
@@ -844,7 +865,7 @@ def main():
         except Exception:
             pass
     app = QApplication(sys.argv)
-    app.setApplicationName("브이로그 메이커")
+    app.setApplicationName("VLog Maker")
     from PySide6.QtGui import QFontDatabase
     from .paths import FONT_DIR
     QFontDatabase.addApplicationFont(os.path.join(FONT_DIR, "GowunDodum-Regular.ttf"))

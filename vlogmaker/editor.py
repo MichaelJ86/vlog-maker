@@ -855,8 +855,19 @@ def _date_texts(d):
             f"{MONTH_EN[d.month - 1]} {d.day} · {WEEK_EN[d.weekday()]}")
 
 
-def _auto_music(clips, st, seed):
-    """Pick a mood that suits the footage (season, time of day), varied by seed."""
+LIB_POOLS = {   # which song folders suit which moment, per style taste
+    "family": {"christmas": ["christmas"], "summer": ["travel", "acoustic", "upbeat"],
+               "night": ["calm", "emotional", "piano", "jazz"], "morning": ["morning", "acoustic", "piano", "calm"],
+               "day": ["calm", "acoustic", "emotional", "jazz", "piano", "morning"]},
+    "son": {"christmas": ["christmas", "cute"], "summer": ["upbeat", "cute", "travel"],
+            "night": ["cute", "calm"], "morning": ["cute", "upbeat", "morning"],
+            "day": ["cute", "upbeat", "acoustic"]},
+}
+
+
+def _auto_music(clips, st, seed, length=None):
+    """Pick music that suits the footage (season, time of day), varied by seed:
+    a song from the 음악 folder when one fits, otherwise a generated mood."""
     m = st.get("music", "auto")
     if m != "auto":
         return m
@@ -866,8 +877,20 @@ def _auto_music(clips, st, seed):
     night = sum(1 for h in hours if h >= 19 or h < 5) > len(hours) / 2
     morning = sum(1 for h in hours if 6 <= h < 11) > len(hours) / 2
     month = max(set(months), key=months.count)
+    xmas = month == 12 and rng.random() < 0.6
+    key = ("christmas" if xmas else "summer" if month in (6, 7, 8) else
+           "night" if night else "morning" if morning else "day")
+    lp = st.get("library_pools") or LIB_POOLS.get(st.get("moments_tone", "family"), LIB_POOLS["family"])
+    try:
+        from . import musiclib
+        song = musiclib.pick(np.random.default_rng([seed, 47]), cats=lp.get(key) or lp.get("day"),
+                             length=length)
+        if song:
+            return song
+    except Exception:
+        pass
     pools = st.get("music_pools", {})
-    if month == 12 and rng.random() < 0.6:
+    if xmas:
         return "christmas"
     if month in (6, 7, 8):
         pool = pools.get("summer", ["bossa", "ukulele", "citypop", "bright"])
@@ -957,7 +980,11 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         target = np.clip(total * st["target_ratio"], st["min_length"], max_len)
     target = float(min(target, total * 0.9 + 12))
 
-    mchoice = _auto_music(clips, st, seed) if music_choice in (None, "", "auto") else music_choice
+    mchoice = _auto_music(clips, st, seed, target) if music_choice in (None, "", "auto") else music_choice
+    if isinstance(mchoice, str) and mchoice.startswith("lib:"):     # a song folder chosen in the app
+        from . import musiclib
+        mchoice = musiclib.pick(np.random.default_rng([seed, 47]), folder=mchoice[4:], length=target) \
+            or _auto_music(clips, st, seed, target)
     bgm_dir = styles.BGM_DIR
     if mchoice in music.MOODS:
         bpm = music.tempo(mchoice, seed)
