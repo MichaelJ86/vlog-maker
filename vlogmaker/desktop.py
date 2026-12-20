@@ -456,6 +456,23 @@ class Main(QMainWindow):
             chk2.addWidget(c)
         chk2.addStretch(1)
         f4.addRow(chk2)
+        # AI editor (Claude): optional, needs an API key; logs every decision with its reason
+        chk3 = QHBoxLayout()
+        self.ai = QCheckBox("AI 편집자 (Claude)")
+        self.ai.setToolTip("장면 사진과 말소리를 Claude가 보고 상황에 맞는 자막을 골라요. 고른 이유는 작업/AI편집기록 에 남아요.\n"
+                           "API 키가 필요하고 영상 하나에 몇십~몇백 원이 들어요. 실패하면 평소 방식으로 만들어요.")
+        self.ai.setChecked(False)
+        self.ai_key_btn = QPushButton("AI 키 넣기")
+        self.ai_key_btn.clicked.connect(self.set_ai_key)
+        chk3.addWidget(self.ai)
+        chk3.addWidget(self.ai_key_btn)
+        chk3.addStretch(1)
+        f4.addRow(chk3)
+        self.learn_note = QLabel("")
+        self.learn_note.setObjectName("hint")
+        self.learn_note.setWordWrap(True)
+        f4.addRow(self.learn_note)
+        self.refresh_learn_note()
         self.seed = QLineEdit()
         self.seed.setPlaceholderText("비우면 매번 다른 편집")
         f4.addRow("편집 번호", self.seed)
@@ -791,7 +808,8 @@ class Main(QMainWindow):
                     moments_on=self.moments.isChecked(),
                     slowmo=self.slowmo.isChecked(), cookie=self.cookie.isChecked(),
                     ending_text=self.ending.text().strip() or None,
-                    effects={k: d.get("effect", "auto") for k, d in ok if d.get("effect", "auto") != "auto"})
+                    effects={k: d.get("effect", "auto") for k, d in ok if d.get("effect", "auto") != "auto"},
+                    ai_editor=self.ai.isChecked())
 
     def make(self):
         if self.worker and self.worker.isRunning():
@@ -910,6 +928,28 @@ class Main(QMainWindow):
         self.auto_subs.setToolTip("" if ok else "오른쪽 '자동 자막 설치' 버튼을 한 번 누르면 쓸 수 있어요")
         self.subs_install.setVisible(not ok)
 
+    def set_ai_key(self):
+        from PySide6.QtWidgets import QInputDialog, QLineEdit as _LE
+        from . import ai_editor
+        key, ok = QInputDialog.getText(self, "AI 키", "Claude API 키를 붙여넣으세요 (sk-ant-...).\n이 컴퓨터의 작업 폴더에만 저장돼요.",
+                                       _LE.Password)
+        if ok and key.strip():
+            ai_editor.save_key(key)
+            self.ai.setChecked(True)
+            self.status.setText("AI 키를 저장했어요.")
+
+    def refresh_learn_note(self):
+        from . import ai_editor
+        v, n = ai_editor.log_stats()
+        if not v:
+            self.learn_note.setText("")
+        elif ai_editor.ready_to_learn():
+            self.learn_note.setText(f"✨ AI 편집 기록이 충분히 쌓였어요 (영상 {v}개, 장면 {n}개). "
+                                    "Claude에게 '이제 규칙으로 만들자'고 말해 주세요.")
+        else:
+            self.learn_note.setText(f"AI 편집 기록: 영상 {v}개, 장면 {n}개 "
+                                    f"(영상 {ai_editor.READY_VIDEOS}개, 장면 {ai_editor.READY_SHOTS}개쯤 쌓이면 알려드려요)")
+
     def install_subs(self):
         from PySide6.QtCore import QProcess
         py = sys.executable
@@ -945,6 +985,7 @@ class Main(QMainWindow):
         self._pip_proc = proc
 
     def done(self, info):
+        self.refresh_learn_note()
         self.last = info
         self.stop_btn.setEnabled(False)
         self.go.setEnabled(True)

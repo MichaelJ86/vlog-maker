@@ -22,7 +22,7 @@ _FIXED = {(1, 1): "새해", (2, 14): "발렌타인", (5, 5): "어린이날", (5,
 
 HOLIDAY = {
     "크리스마스": ["메리 *크리스마스*", "기다리고 기다리던 *크리스마스*", "올해도 *산타*가 다녀간 날",
-               "반짝반짝 *크리스마스*", "선물보다 더 좋은 *우리*"],
+               "반짝반짝 *크리스마스*"],
     "이브": ["두근두근 *크리스마스 이브*", "산타 오기 *전날 밤*", "설레는 *이브*"],
     "연말": ["올해의 *마지막 날*", "고마웠어, *올해*", "한 해를 *마무리*하며"],
     "새해": ["새해 복 *많이* 받아요", "*새해* 첫날", "올해도 *잘 부탁해*"],
@@ -88,6 +88,58 @@ TIME["dawn"] += ["(다들 *자는 시간*..)"]
 EMPH = {"laugh_family": ["ㅋㅋㅋㅋㅋ", "꺄르르", "ㅋㅋㅋ 아 진짜", "(빵 터짐)"],
         "laugh_son": ["ㅋㅋㅋㅋㅋ", "꺄르르"],
         "cheer": ["와아-!", "짝짝짝"]}
+
+
+# 엄마취향: what mom would say about / to her child in that moment (not general sayings).
+# Used before SCENE for the family tone; a question is the safe form when we are less sure.
+MOM_SCENE = {
+    "sleeping": ["잘 자, 울 아들♥", "(오늘도 고마워, *잘 자*..)", "새근새근.. *꿈나라*로~"],
+    "nap": ["(낮잠 *꿀잠* 중..)", "잘 자고 *일어나*~"],
+    "gifts": ["그렇게 *좋아*?ㅎㅎ", "(표정만 봐도 *알겠다*..)", "뭐가 들었을까~?"],
+    "christmas": ["*메리 크리스마스*~♥", "(트리 불빛 *너무 예쁘다*..)"],
+    "toys": ["뭐 하고 *노는 거야*~?", "(혼자서도 *잘 노네*..)"],
+    "park": ["바깥 공기 *좋다*~", "(같이 걸으니까 *좋다*..)"],
+    "meal": ["맛있어~?", "*냠냠* 잘 먹네~", "(잘 먹는 모습 *제일 예뻐*..)"],
+    "dessert": ["맛있어~?", "(한 입만 *줄래*..?)"],
+    "book": ["(집중하는 얼굴 *너무 귀여워*..)", "뭐 읽어~?"],
+    "drawing": ["뭘 *그리는* 거야~?", "(오늘의 *작품*..♥)"],
+    "tv": ["(완전 *집중* 모드..)"],
+    "car": ["어디 *가볼까*~?"],
+    "bath": ["목욕하고 *뽀송뽀송*~"],
+    "crying": ["(괜찮아, *토닥토닥*..)", "많이 *속상했구나*.."],
+}
+# holiday x scene: the day changes what mom would say
+MOM_HOLIDAY_SCENE = {
+    ("이브", "sleeping"): ["잘 자 울 아들, *산타 할아버지* 오실 거야♥", "(내일 아침이 *기다려지네*..)"],
+    ("크리스마스", "gifts"): ["*메리 크리스마스*~♥", "*산타 할아버지*가 다녀가셨네~", "그렇게 *좋니*?ㅎㅎ"],
+    ("크리스마스", "sleeping"): ["메리 크리스마스, *잘 자*♥"],
+    ("크리스마스", "christmas"): ["*메리 크리스마스*~♥"],
+    ("이브", "christmas"): ["내일은 *크리스마스*~♥"],
+    ("새해", "sleeping"): ["새해에도 *건강하게* 자라렴♥"],
+}
+MOM_HOLIDAY = {   # day opener on a holiday, mom's voice
+    "크리스마스": ["*메리 크리스마스*~♥", "기다리던 *크리스마스* 아침"],
+    "이브": ["*크리스마스 이브*♥", "내일은 *크리스마스*~"],
+    "연말": ["올해도 *고마웠어*♥"],
+    "새해": ["새해 복 *많이* 받자♥"],
+    "설날": ["오랜만에 다 모인 *설날*"],
+    "추석": ["온 가족이 모인 *추석*"],
+    "어린이날": ["오늘은 *네가 주인공*♥"],
+}
+# what mom (or someone) says on the clip -> a line that follows what was said
+SAID = [
+    (("달려", "뛰어", "출발"), ["신나게 *달려*~!", "조심조심~ *천천히* 가~"]),
+    (("잘 자", "잘자", "자자"), ["잘 자, 울 아들♥"]),
+    (("메리", "크리스마스"), ["*메리 크리스마스*~♥"]),
+    (("좋아", "좋겠다", "신나"), ["그렇게 *좋아*?ㅎㅎ"]),
+    (("맛있", "냠냠"), ["맛있어~?", "*냠냠*~"]),
+    (("사랑해",), ["*사랑해*♥"]),
+    (("생일", "축하"), ["생일 *축하*해♥"]),
+    (("선물",), ["무슨 *선물*일까~?"]),
+    (("뽑", "인형"), ["오늘은 *인형뽑기* 도전"]),
+    (("우와", "대박", "멋있", "멋지"), ["*우와*~!"]),
+    (("고마워",), ["*고마워*♥"]),
+]
 
 
 # what is happening in the shot (vlogmaker/scene.py) -> lines that fit it
@@ -265,6 +317,70 @@ def _window(c, key, s, e, step):
     return m[i0:i1] if i0 < len(m) else None
 
 
+def _strict_scene(g):
+    """Scene key only when the picture clearly shows it (captions must never guess)."""
+    try:
+        from . import scene as _scene
+        pr = _scene.shot_probs(g.clip, g.start, g.start + g.src_len)
+    except Exception:
+        return None, 0.0
+    if not pr:
+        return None, 0.0
+    ks = sorted((k for k in pr if not k.startswith("_")), key=lambda k: -pr[k])
+    if not ks:
+        return None, 0.0
+    k, p = ks[0], pr[ks[0]]
+    p2 = pr[ks[1]] if len(ks) > 1 else 0.0
+    if p >= 0.42 or (p >= 0.3 and p >= 2.2 * p2):
+        return k, p
+    return None, p
+
+
+def _mom_line(g, c, new_day, hol, said, pick):
+    """엄마취향: one line that follows what is said, what is clearly seen and what day it is,
+    in mom's voice. None when there is nothing sure to say (no filler)."""
+    from . import sound
+    sc, p = _strict_scene(g)
+    if getattr(g, "scene", None) and sc is None and g.scene in ("cake", "birthday"):
+        sc = g.scene                              # birthday cake lines were checked already
+    if hol == "이브" and c.time.hour < 5:
+        hol = None
+    # 1. what was said
+    for words, lines in SAID:
+        if said and any(w in said for w in words):
+            line = pick(lines)
+            if line:
+                return line
+    # 2. what is clearly seen, on this day
+    if sc:
+        for key in ((hol, sc), (holiday_alias(hol), sc)):
+            if key in MOM_HOLIDAY_SCENE:
+                line = pick(MOM_HOLIDAY_SCENE[key])
+                if line:
+                    return line
+        if sc in MOM_SCENE:
+            line = pick(MOM_SCENE[sc])
+            if line:
+                return line
+        if sc in SCENE and p >= 0.5 and sc not in ("toys", "park", "tv"):
+            line = pick(SCENE[sc])
+            if line:
+                return line
+    # 3. the day itself
+    if new_day and hol in MOM_HOLIDAY:
+        line = pick(MOM_HOLIDAY[hol])
+        if line:
+            return line
+    # 4. a laugh really heard
+    if sound.heard(c, "laugh", g.start, g.start + g.src_len) and getattr(g, "punch", None) is None:
+        return pick(MOOD["laugh"][:5])
+    return None
+
+
+def holiday_alias(h):
+    return "크리스마스" if h == "연말" else h
+
+
 def add(segs, rng, step, heard=None, every=16.0, tone="family"):
     """Give some body shots a caption. `heard`: {clip path: [(start, end, text)]}."""
     mood_bank = SON_MOOD if tone == "son" else MOOD
@@ -325,6 +441,17 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
         line = None
         new_day = d not in seen_day
         seen_day.add(d)
+        if tone != "son":
+            if new_day or t0 - last_t >= every * 0.8:
+                said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
+                                if x[1] > g.start and x[0] < g.start + g.src_len)
+                line = _mom_line(g, c, new_day, holiday(d), said, pick)
+            if line:
+                g.caption = line
+                g.auto_caption = True
+                last_t = t0
+                out += 1
+            continue
         if new_day:
             hol = holiday(d)
             theme = day_theme.get(d)

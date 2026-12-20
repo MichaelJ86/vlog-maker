@@ -49,5 +49,8 @@ SCENES = {
     "_none": ["a photo", "a blurry photo", "a room in a house", "a living room", "a close-up photo of a face",
               "a person", "a child", "a wall", "the floor", "a child in pajamas at home", "a child standing in a hallway",
               "a child playing at home", "a child holding a stick", "a child in patterned clothes",
-              "a child looking down", "a kitchen", "a hallway in an apartment", "people sitting and talking"],
+              "a child looking down", "a kitchen", "a hallway in an apartment", "people sitting and talking",
+              "an underground parking garage", "a parking lot with cars", "a child walking in a parking garage",
+              "a shopping cart in a parking lot", "a shopping mall corridor", "an elevator", "a city street sidewalk",
+              "a child walking on the floor at home", "a row of books on the floor", "a child walking indoors"],
 }

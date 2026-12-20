@@ -52,6 +52,7 @@ class Seg:
         self.scene = None             # what is happening (scene.py), e.g. "birthday"
         self.punch = None             # seconds into the shot where a quick punch-in happens
         self.punch_kind = None        # what was heard there: laugh / scream / cheer
+        self.ai_effect = None         # effect the AI editor picked (preset key) or None
         self.sfx = []                 # (name, time) little sound effects
         self.auto_caption = False
         self.split_exit = None        # split screen ends by zooming into pane 0 (top/left) or 1
@@ -1013,6 +1014,8 @@ def _express(g, i, W, H, st, wd, rng, state):
     from . import expr, sound
     L = g.out_len
     preset = getattr(g.clip, "effect", None) or "auto"
+    if preset == "auto" and g.ai_effect:     # the AI editor decided (the user's own pick wins)
+        preset = g.ai_effect
     if preset == "none" or L < 1.5:
         return
     picked = preset in expr.PRESETS and preset != "auto"
@@ -1305,7 +1308,7 @@ def _auto_music(clips, st, seed, length=None):
 def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향", music_choice="auto",
               aspect="auto", length=None, seed=None, captions_file=None, auto_subs=False,
               date_stamp=None, time_chips=None, date_cards=None, moments_on=None, slowmo=True, cookie=None, ending_text=None, progress=None,
-              keep_work=False, cancel=None, effects=None):
+              keep_work=False, cancel=None, effects=None, ai_editor=False):
     """Make the vlog. `cancel` is an optional function; return True to stop."""
     t_start = time.time()
 
@@ -1451,9 +1454,31 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 _log(progress, 0.3, "자동 자막은 건너뛰고 계속 만들어요")
         if moments_on:
             from . import moments, subs as _subs
-            heard = _subs.HEARD if auto_subs else {}
+            heard = dict(_subs.HEARD) if auto_subs else {}
+            try:      # understand what is said even when subtitles are off
+                for k, v in _subs.heard_for(segs, progress).items():
+                    heard.setdefault(k, v)
+            except Exception:
+                pass
             moments.add(segs, rng, analyze.STEP, heard, every=float(st.get("moments_every", 16)),
                         tone=st.get("moments_tone", "family"))
+        if ai_editor:
+            from . import ai_editor as _ai, moments as _m2, subs as _subs2
+            try:
+                if not moments_on:
+                    heard = dict(_subs2.HEARD)
+                    try:
+                        for k, v in _subs2.heard_for(segs, progress).items():
+                            heard.setdefault(k, v)
+                    except Exception:
+                        pass
+                if not _ai.available():
+                    raise RuntimeError("AI 키가 없거나 anthropic 패키지가 설치되지 않았어요")
+                note = _ai.direct(segs, st, heard, _m2.holiday, progress)
+                subs_note = (subs_note + " / " if subs_note else "") + note
+            except Exception as e:     # never lose the vlog: the PC rules stay in place
+                subs_note = (subs_note + " / " if subs_note else "") + f"AI 편집자 건너뜀: {e}"[:200]
+                _log(progress, 0.33, "AI 편집자는 건너뛰고 계속 만들어요")
         # ---- text overlays
         first_day = clips[0].time.date()
         last_day = clips[-1].time.date()
@@ -1496,7 +1521,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     else:
                         g.overlays.append((p, 0.25, g.out_len - 0.2, True))
             if g.kind == "body" and g.layout == "single" and (
-                    fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")):
+                    fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")
+                    or g.ai_effect not in (None, "none")):
                 _express(g, i, W, H, st, wd, fun_rng, xstate)
             if fun and g.kind == "title":
                 for j, kind in enumerate(("hearts", "sparkles")):

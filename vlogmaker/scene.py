@@ -20,7 +20,7 @@ MODEL = os.path.join(BASE, "models", "clip_vision_q.onnx")
 LABELS = os.path.join(BASE, "models", "scene_labels.npz")
 URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
 _FILE = os.path.join(WORK_DIR, "장면기록.json")
-VERSION = 3
+VERSION = 4
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _db = None
@@ -177,6 +177,42 @@ def probs(clip, s=None, e=None):
     else:
         p = p.mean(0)
     return dict(zip(sc["names"], p.tolist()))
+
+
+def shot_probs(clip, s, e):
+    """Scene probabilities from frames taken inside this very shot (for captions: the clip-wide
+    samples can be seconds away and show something else). Cached like check()."""
+    if not available():
+        return {}
+    key = f"{orient._key(clip.path)}|{getattr(clip, 'fix_rot', 0)}|v{VERSION}|{s:.1f}-{e:.1f}"
+    with _lock:
+        hit = _load().get(key)
+    if hit is None:
+        w, h = clip.width, clip.height
+        size = 320
+        tw, th = (size, max(2, int(round(size * h / w / 2)) * 2)) if w >= h else \
+            (max(2, int(round(size * w / h / 2)) * 2), size)
+        frames = []
+        for f in (0.3, 0.7):
+            t = s + (e - s) * f
+            try:
+                raw = ffm.pipe(["-ss", f"{t:.2f}", "-i", clip.path, "-an", "-frames:v", "1", "-vf",
+                                f"scale={tw}:{th},format=bgr24", "-f", "rawvideo", "-"])
+            except Exception:
+                continue
+            if len(raw) >= tw * th * 3:
+                frames.append(np.frombuffer(raw[:tw * th * 3], np.uint8).reshape(th, tw, 3))
+        if not frames:
+            return {}
+        k = {90: -1, 270: 1, 180: 2}.get(getattr(clip, "fix_rot", 0), 0)
+        frames = [np.ascontiguousarray(np.rot90(f, k)) for f in frames]
+        names, p = classify(frames)
+        hit = dict(zip(names, np.round(np.asarray(p).mean(0), 3).tolist()))
+        with _lock:
+            _load()[key] = hit
+            _save()
+    m = clip.time.month
+    return {k: v for k, v in hit.items() if k not in SEASONAL or m in SEASONAL[k]}
 
 
 SEASONAL = {   # scenes that only make sense in these months

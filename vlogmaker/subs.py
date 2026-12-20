@@ -47,6 +47,49 @@ def transcribe(path, wd):
     return out
 
 
+def _cache_file():
+    from .paths import WORK_DIR
+    return os.path.join(WORK_DIR, "말소리기록.json")
+
+
+def heard_for(segs, progress=None):
+    """What is said in each clip of the edit ({path: [(start, end, text)]}), to understand the
+    moment (e.g. mom says "달려가봐~" -> "신나게 달려~"), even when subtitles are off.
+    Cached in 작업/말소리기록.json. Empty when faster-whisper is not installed."""
+    import json
+    from . import orient
+    if not available():
+        return {}
+    try:
+        with open(_cache_file(), encoding="utf-8") as f:
+            db = json.load(f)
+    except Exception:
+        db = {}
+    paths = []
+    for g in segs:
+        if g.kind == "body" and g.clip.has_audio and g.clip.path not in paths:
+            paths.append(g.clip.path)
+    out = {}
+    for i, path in enumerate(paths):
+        key = orient._key(path)
+        if key not in db:
+            if progress:
+                progress(0.3, f"말소리 알아듣는 중 {i + 1}/{len(paths)}")
+            try:
+                db[key] = [list(x) for x in transcribe(path, None)]
+            except Exception:
+                continue
+            try:
+                os.makedirs(os.path.dirname(_cache_file()), exist_ok=True)
+                with open(_cache_file(), "w", encoding="utf-8") as f:
+                    json.dump(db, f, ensure_ascii=False)
+            except Exception:
+                pass
+        out[path] = [tuple(x) for x in db[key]]
+    HEARD.update(out)
+    return out
+
+
 def add_auto_subtitles(segs, wd, W, H, st, progress=None):
     if not available():
         raise RuntimeError("자동 자막을 쓰려면 faster-whisper 를 설치해야 해요 (프로그램의 '자동 자막 설치' 버튼).")
