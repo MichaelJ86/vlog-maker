@@ -895,26 +895,89 @@ def _count_inputs(args):
 XF = {"cut": "fade", "dissolve": "fade", "fadewhite": "fadewhite", "fadeblack": "fadeblack"}
 
 
-def _join(files, lens, trans, out):
-    """Join rendered pieces with cross-fades (video xfade + audio acrossfade)."""
-    args = []
-    for f in files:
-        args += ["-i", f]
-    fc = []
-    for i in range(len(files)):
-        fc.append(f"[{i}:v]settb=AVTB,setpts=PTS-STARTPTS,fps={FPS}[v{i}]")
-        fc.append(f"[{i}:a]asetpts=PTS-STARTPTS[a{i}]")
-    cv, ca, L = "v0", "a0", lens[0]
-    for j in range(1, len(files)):
+_PIECE = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p", "-r", str(FPS),
+          "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", "-threads", "2"]
+
+
+def _vpart(k, a, b):
+    """video frames a..b-1 of input k (extra frames cloned at the end so it is never short)."""
+    return (f"[{k}:v]settb=AVTB,setpts=PTS-STARTPTS,fps={FPS},tpad=stop_mode=clone:stop=3,"
+            f"trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS")
+
+
+def _apart(k, a, b):
+    return (f"[{k}:a]asetpts=PTS-STARTPTS,aresample=48000,apad,"
+            f"atrim=start={a / FPS:.6f}:end={b / FPS:.6f},asetpts=PTS-STARTPTS")
+
+
+def _join(files, lens, trans, out, workers=2, check=None):
+    """Join rendered pieces with cross-fades, a little at a time so memory stays small:
+    every shot's middle is cut out as is, every transition is made from just the two short
+    overlapping ends, then all the pieces are glued together without re-encoding.
+    (One big xfade chain kept every later shot waiting in memory -> out of memory on PCs.)"""
+    F = FPS
+    n = len(files)
+    nf = [max(2, int(round(L * F))) for L in lens]
+    k_in = [0] * n
+    for j in range(1, n):
         kind, d = trans[j]
-        d = max(CUT, min(d, lens[j] / 2, L / 2))
-        fc.append(f"[{cv}][v{j}]xfade=transition={XF.get(kind, kind)}:duration={d:.3f}:offset={L - d:.3f}[x{j}]")
-        fc.append(f"[{ca}][a{j}]acrossfade=d={d:.3f}:c1=qsin:c2=qsin[y{j}]")
-        cv, ca, L = f"x{j}", f"y{j}", L + lens[j] - d
-    ffm.run(args + ["-filter_complex", ";".join(fc), "-map", f"[{cv}]", "-map", f"[{ca}]",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p",
-                    "-c:a", "pcm_s16le", out])
-    return L
+        k = max(1, int(round(d * F)))
+        k = min(k, nf[j - 1] // 2, nf[j] // 2)
+        k_in[j] = max(1, k)
+    k_out = k_in[1:] + [0]
+    wd = os.path.dirname(os.path.abspath(out))
+    base = os.path.splitext(os.path.basename(out))[0]
+    jobs = []      # (order, path, args)
+    for i in range(n):
+        a, b = k_in[i], nf[i] - k_out[i]
+        if b > a:
+            p = os.path.join(wd, f"{base}_b{i:04d}.mkv")
+            jobs.append((2 * i, p, ["-i", files[i], "-filter_complex",
+                                    f"{_vpart(0, a, b)}[v];{_apart(0, a, b)}[a]",
+                                    "-map", "[v]", "-map", "[a]", *_PIECE, p]))
+        if i + 1 < n:
+            k = k_in[i + 1]
+            kind = trans[i + 1][0]
+            p = os.path.join(wd, f"{base}_t{i:04d}.mkv")
+            a0 = nf[i] - k
+            fc = (f"{_vpart(0, a0, nf[i])}[va];{_vpart(1, 0, k)}[vb];"
+                  f"{_apart(0, a0, nf[i])}[aa];{_apart(1, 0, k)}[ab];")
+            if k >= 2:
+                fc += (f"[va][vb]xfade=transition={XF.get(kind, kind)}:duration={k / F:.6f}:offset=0[v];"
+                       f"[aa][ab]acrossfade=d={k / F:.6f}:c1=qsin:c2=qsin[a]")
+            else:      # one-frame cut: just the incoming frame, sound from the outgoing shot
+                fc += "[vb]null[v];[aa]anull[a];[va]nullsink;[ab]anullsink"
+            simple = (f"{_vpart(1, 0, k)}[v];{_apart(0, a0, nf[i])}[a]")
+            jobs.append((2 * i + 1, p, (["-i", files[i], "-i", files[i + 1], "-filter_complex", fc,
+                                         "-map", "[v]", "-map", "[a]", *_PIECE, p],
+                                        ["-i", files[i], "-i", files[i + 1], "-filter_complex", simple,
+                                         "-map", "[v]", "-map", "[a]", *_PIECE, p])))
+
+    def run(job):
+        if check:
+            check()
+        _o, p, args = job
+        if isinstance(args, tuple):        # a transition: fall back to a plain cut if it fails
+            try:
+                ffm.run(args[0])
+            except Exception:
+                ffm.run(args[1])
+        else:
+            ffm.run(args)
+
+    with ThreadPoolExecutor(max(1, workers)) as ex:
+        list(ex.map(run, jobs))
+    lst = os.path.join(wd, f"{base}_list.txt")
+    with open(lst, "w", encoding="utf-8") as f:
+        for _o, p, _a in sorted(jobs, key=lambda x: x[0]):
+            f.write("file '" + p.replace("\\", "/").replace("'", "'\\''") + "'\n")
+    ffm.run(["-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out])
+    for _o, p, _a in jobs:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return (sum(nf) - sum(k_in)) / F
 
 
 def _month_texts(d):
@@ -1247,22 +1310,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         _log(progress, 0.88, "장면 사이를 부드럽게 잇는 중")
         lens = [g.out_len + g.handle for g in segs]
         trans = [g.trans for g in segs]
-        groups = []
-        GS = 10
-        for gi, a in enumerate(range(0, len(segs), GS)):
-            _chk()
-            b = min(len(segs), a + GS)
-            if b - a == 1:
-                groups.append((outs[a], lens[a], trans[a]))
-                continue
-            gout = os.path.join(wd, f"group_{gi:03d}.mkv")
-            L = _join(outs[a:b], lens[a:b], trans[a:b], gout)
-            groups.append((gout, L, trans[a]))
-        if len(groups) == 1:
-            body = groups[0][0]
-        else:
-            body = os.path.join(wd, "body.mkv")
-            _join([x[0] for x in groups], [x[1] for x in groups], [x[2] for x in groups], body)
+        body = os.path.join(wd, "body.mkv")
+        _join(outs, lens, trans, body, workers=2, check=_chk)
 
         # ---- music + final mix
         _log(progress, 0.9, "배경음악 만드는 중")
