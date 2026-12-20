@@ -703,7 +703,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         audio_src = [(len(g.cells), 1.0)]
     elif g.layout == "card":
         bg, photo = fx.polaroid(g.clip, g.start + 0.3, W, H, st, g.card_text[0], g.card_text[1], wd, idx)
-        inputs += ["-loop", "1", "-t", f"{D:.3f}", "-i", bg, "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
+        inputs += ["-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", bg, "-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
         fc.append(f"[0:v]fps={FPS},format=yuv420p,{st['grade']}[cb]")
         fc.append(f"[1:v]fps={FPS},format=rgba,fade=t=in:st=0.12:d=0.22:alpha=1[cp]")
         fc.append("[cb][cp]overlay=0:0[base]")
@@ -720,8 +720,18 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
     overlays = list(g.overlays)
     if stamp_png and g.kind in ("body", "cookie"):
         overlays.append((stamp_png, 0.3, max(0.8, min(D - 0.1, 3.8)), True))
-    for png, *_ in overlays:
-        inputs += ["-loop", "1", "-t", f"{D:.3f}", "-i", png]
+    # only the drawn part of each picture goes in (not a full transparent frame), and still
+    # pictures are read once: dozens of full-frame overlays used to run ffmpeg out of memory
+    placed = []
+    for png, t0, t1, fade in overlays:
+        cp, ox, oy = _crop_png(png)
+        if cp is None:
+            continue
+        if fade:
+            inputs += ["-threads", "1", "-loop", "1", "-framerate", str(FPS), "-t", f"{min(D, t1 + 0.1):.3f}", "-i", cp]
+        else:
+            inputs += ["-threads", "1", "-i", cp]
+        placed.append((t0, t1, fade, ox, oy))
     tail = "[base]setsar=1,format=yuv420p"
     if g.fade_in:
         col, d = g.fade_in
@@ -731,7 +741,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         tail += f",fade=t=out:st={max(0, D - d):.3f}:d={d}:color={col}"
     fc.append(tail + "[v0]")
     last = "v0"
-    for i, (png, t0, t1, fade) in enumerate(overlays):
+    for i, (t0, t1, fade, ox, oy) in enumerate(placed):
         k = n_in + i
         chain = f"[{k}:v]format=rgba"
         if fade == "out":
@@ -742,7 +752,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
             chain += (f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1,"
                       f"fade=t=out:st={max(t0, t1 - 0.35):.2f}:d=0.35:alpha=1")
         fc.append(f"{chain}[o{i}]")
-        fc.append(f"[{last}][o{i}]overlay=0:0:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[w{i}]")
+        fc.append(f"[{last}][o{i}]overlay={ox}:{oy}:eof_action=repeat:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[w{i}]")
         last = f"w{i}"
     # the push-in / punch-in goes last: ffmpeg filters placed after a per-frame
     # resize can crash, so nothing but pixel-format conversion follows it
@@ -830,6 +840,30 @@ def _no_freeze(segs):
                     setattr(g, attr, max(0.0, c.duration - D - 0.12))
         elif g.layout == "collage":
             g.cells = [(c, min(s0, max(0.0, c.duration - D - 0.12))) for c, s0 in g.cells]
+
+
+_crops = {}
+
+
+def _crop_png(png):
+    """(cropped png, x, y): the picture cut down to what is actually drawn on it."""
+    if png not in _crops:
+        from PIL import Image
+        im = Image.open(png)
+        im.load()
+        bb = im.getchannel("A").getbbox() if im.mode == "RGBA" else (0, 0) + im.size
+        if not bb:
+            _crops[png] = (None, 0, 0)
+        else:
+            x0, y0 = max(0, bb[0] - 2) // 2 * 2, max(0, bb[1] - 2) // 2 * 2
+            x1, y1 = min(im.width, bb[2] + 2), min(im.height, bb[3] + 2)
+            if (x0, y0, x1, y1) == (0, 0, im.width, im.height):
+                _crops[png] = (png, 0, 0)
+            else:
+                out = png[:-4] + "_c.png"
+                im.crop((x0, y0, x1, y1)).save(out)
+                _crops[png] = (out, x0, y0)
+    return _crops[png]
 
 
 def _sticker_for(g, rng, default):
@@ -1186,7 +1220,22 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 return
             g = segs[i]
             sp = day_stamps.get(g.clip.time.date()) if (date_stamp and i in stamp_at) else None
-            outs[i] = _render_seg(g, i, W, H, st, wd, sp)
+            try:
+                outs[i] = _render_seg(g, i, W, H, st, wd, sp)
+            except Exception as e1:
+                # never stop the whole vlog for one scene: retry lighter, then plain
+                _log(progress, 0.32 + 0.55 * done[0] / len(segs), f"장면 {i + 1} 다시 만드는 중 (가볍게)")
+                full = list(g.overlays)
+                g.overlays = [o for o in full if "_pop" not in os.path.basename(o[0])
+                              and not os.path.basename(o[0]).startswith(("stk", "deco", "lol", "emph"))]
+                try:
+                    outs[i] = _render_seg(g, i, W, H, st, wd, None)
+                except Exception:
+                    g.overlays, g.zoom, g.punch, g.blend = [], 0, None, False
+                    try:
+                        outs[i] = _render_seg(g, i, W, H, st, wd, None)
+                    except Exception:
+                        raise e1
             done[0] += 1
             _log(progress, 0.32 + 0.55 * done[0] / len(segs), f"장면 편집 중 {done[0]}/{len(segs)}")
 
