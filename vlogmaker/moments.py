@@ -107,6 +107,7 @@ MOM_SCENE = {
     "car": ["어디 *가볼까*~?"],
     "bath": ["목욕하고 *뽀송뽀송*~"],
     "crying": ["(괜찮아, *토닥토닥*..)", "많이 *속상했구나*.."],
+    "cake": ["케이크 앞에 *모두 모여*~"],
 }
 # holiday x scene: the day changes what mom would say
 MOM_HOLIDAY_SCENE = {
@@ -114,6 +115,7 @@ MOM_HOLIDAY_SCENE = {
     ("크리스마스", "gifts"): ["*메리 크리스마스*~♥", "*산타 할아버지*가 다녀가셨네~", "그렇게 *좋니*?ㅎㅎ"],
     ("크리스마스", "sleeping"): ["메리 크리스마스, *잘 자*♥"],
     ("크리스마스", "christmas"): ["*메리 크리스마스*~♥"],
+    ("크리스마스", "cake"): ["*메리 크리스마스*~♥", "케이크 앞에 *모두 모여*~"],
     ("이브", "christmas"): ["내일은 *크리스마스*~♥"],
     ("새해", "sleeping"): ["새해에도 *건강하게* 자라렴♥"],
 }
@@ -127,14 +129,23 @@ MOM_HOLIDAY = {   # day opener on a holiday, mom's voice
     "어린이날": ["오늘은 *네가 주인공*♥"],
 }
 # what mom (or someone) says on the clip -> a line that follows what was said
-SAID = [
-    (("달려", "뛰어", "출발"), ["신나게 *달려*~!", "조심조심~ *천천히* 가~"]),
+SAID = [   # checked in this order; taken from a real editor's choices on the owner's videos
+    (("멈춰", "멈춰라", "스톱"), ["(앗, *멈춰*!)"]),
+    (("달려봐", "달려가", "달려라", "뛰어가", "뛰어봐", "뛰어라"), ["신나게 *달려*~!"]),
+    (("치는 척", "하는 척"), ["멋지게 *하는 척*!"]),
+    (("축하합니다", "축하합니당"), ["다 같이 *축하* 노래~"]),
+    (("착한 일",), ["*착한 일* 많이 했나 봐~"]),
+    (("최고",), ["*최고*!"]),
+    (("이게 뭔데", "이게 뭐야", "뭐지"), ["(이번엔 *뭘까*?)"]),
+    (("슬퍼", "속상", "서운"), ["(조금 *서운*했구나..)"]),
+    (("힘이 약", "약해"), ["(힘이 *약해*..)"]),
+    (("조심",), ["*조심조심*~"]),
     (("잘 자", "잘자", "자자"), ["잘 자, 울 아들♥"]),
     (("메리", "크리스마스"), ["*메리 크리스마스*~♥"]),
-    (("좋아", "좋겠다", "신나"), ["그렇게 *좋아*?ㅎㅎ"]),
+    (("좋아?", "좋겠다", "좋아", "신나"), ["그렇게 *좋아*?ㅎㅎ"]),
     (("맛있", "냠냠"), ["맛있어~?", "*냠냠*~"]),
     (("사랑해",), ["*사랑해*♥"]),
-    (("생일", "축하"), ["생일 *축하*해♥"]),
+    (("생일",), ["생일 *축하*해♥"]),
     (("선물",), ["무슨 *선물*일까~?"]),
     (("뽑", "인형"), ["오늘은 *인형뽑기* 도전"]),
     (("우와", "대박", "멋있", "멋지"), ["*우와*~!"]),
@@ -280,7 +291,8 @@ SON_TIME = {
 WORDS = [   # (words heard, line)
     (("맛있", "냠냠", "먹자", "먹어"), ["한 입 먹고 *감탄*", "*먹방* 타임", "맛있는 건 *같이* 먹어야 제맛"]),
     (("선물", "열어"), ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*"]),
-    (("생일", "축하"), ["*축하*해!", "생일 *축하*해, 사랑해"]),
+    (("생일",), ["*축하*해!", "생일 *축하*해, 사랑해"]),
+    (("크리스마스 축하", "메리"), ["*메리 크리스마스*!"]),
     (("케이크", "촛불"), ["*후~* 소원 빌기", "달콤한 *케이크* 타임"]),
     (("눈사람", "눈 온다", "눈이 와", "눈싸움"), ["하얀 *눈*이 왔어요"]),
     (("뽑", "인형"), ["오늘은 *인형뽑기* 도전", "한 번만 *더*!"]),
@@ -345,6 +357,10 @@ def _mom_line(g, c, new_day, hol, said, pick):
         sc = g.scene                              # birthday cake lines were checked already
     if hol == "이브" and c.time.hour < 5:
         hol = None
+    if sc == "birthday" and hol in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
+        sc = "cake"                               # a holiday cake, not a birthday
+    if sc in ("birthday", "cake") and said and "생일" not in said and not hol:
+        sc = "cake"
     # 1. what was said
     for words, lines in SAID:
         if said and any(w in said for w in words):
@@ -362,7 +378,7 @@ def _mom_line(g, c, new_day, hol, said, pick):
             line = pick(MOM_SCENE[sc])
             if line:
                 return line
-        if sc in SCENE and p >= 0.5 and sc not in ("toys", "park", "tv"):
+        if sc in SCENE and p >= 0.5 and sc not in ("toys", "park", "tv", "cake", "playground"):
             line = pick(SCENE[sc])
             if line:
                 return line
