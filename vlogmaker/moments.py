@@ -96,7 +96,7 @@ MOM_SCENE = {
     "sleeping": ["잘 자, 울 아들♥", "(오늘도 고마워, *잘 자*..)", "새근새근.. *꿈나라*로~"],
     "nap": ["(낮잠 *꿀잠* 중..)", "잘 자고 *일어나*~"],
     "gifts": ["그렇게 *좋아*?ㅎㅎ", "(표정만 봐도 *알겠다*..)", "뭐가 들었을까~?"],
-    "christmas": ["*메리 크리스마스*~♥", "(트리 불빛 *너무 예쁘다*..)"],
+    "christmas": ["*메리 크리스마스*~♥"],
     "toys": ["뭐 하고 *노는 거야*~?", "(혼자서도 *잘 노네*..)"],
     "park": ["바깥 공기 *좋다*~", "(같이 걸으니까 *좋다*..)"],
     "meal": ["맛있어~?", "*냠냠* 잘 먹네~", "(잘 먹는 모습 *제일 예뻐*..)"],
@@ -155,31 +155,30 @@ SAID = [   # checked in this order; taken from a real editor's choices on the ow
 
 # what is happening in the shot (vlogmaker/scene.py) -> lines that fit it
 SCENE = {
-    "birthday": ["생일 *축하*해♥", "오늘의 주인공은 *너*야", "후~ *소원* 빌기", "케이크 앞에서 *두근두근*",
-                 "(소원은 *비밀*..)", "생일 노래 *다 같이*~", "태어나줘서 *고마워*♥", "한 살 더 *먹었네*~"],
-    "cake": ["후~ *촛불* 끄기", "달콤한 *케이크* 타임", "(소원은 *비밀*..)", "다 같이 *박수*~", "케이크 앞에 *모두 모여*"],
-    "christmas": ["반짝반짝 *트리* 앞에서", "산타 할아버지 *다녀가셨나*?", "(트리 불빛 *너무 예뻐*..)",
-                  "크리스마스 *분위기* 가득~"],
-    "gifts": ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*", "(포장 뜯는 소리 *최고*..)", "선물 받고 *신난* 얼굴",
+    "birthday": ["생일 *축하*해♥", "오늘의 주인공은 *너*야", "(소원은 *비밀*..)", "태어나줘서 *고마워*♥",
+                 "한 살 더 *먹었네*~"],
+    "cake": ["달콤한 *케이크* 타임", "케이크 앞에 *모두 모여*"],
+    "christmas": ["산타 할아버지 *다녀가셨나*?", "크리스마스 *분위기* 가득~"],
+    "gifts": ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*", "선물 받고 *신난* 얼굴",
               "언박싱 *타임*~"],
     "meal": ["오늘의 *메뉴*는~", "한 입 먹고 *감탄*", "(잘 먹는 모습 *제일 예뻐*..)", "냠냠 *맛있게* 먹자",
-             "다 같이 *밥* 먹는 시간♥"],
+             ],
     "restaurant": ["오늘은 *외식* 하는 날", "맛집 *도착*~", "(배부르게 *먹자*..)"],
-    "cafe": ["달달한 *카페* 타임", "(커피 한 잔의 *여유*..)", "디저트는 *못 참지*~"],
+    "cafe": ["달달한 *카페* 타임", "디저트는 *못 참지*~"],
     "dessert": ["달콤한 *간식* 타임", "간식 앞에선 *눈이 반짝*", "(한 입만 *줄래*..?)"],
     "cooking": ["꼬마 *셰프* 등장", "(주방이 *난리*지만 행복..)", "오늘은 *요리* 시간~"],
-    "playground": ["놀이터 *접수* 완료", "미끄럼틀 *무한 반복*~", "(엄마는 *벤치*에서 대기 중..)", "그네 타고 *슝*~"],
+    "playground": ["놀이터 *접수* 완료", "오늘도 *신나게* 놀자~"],
     "kids_cafe": ["키즈카페 *출동*!", "(오늘 체력 *다 쓰고 가자*..)", "땀 *뻘뻘* 놀이 시간"],
     "park": ["공원 *산책*~", "(바람이 *참 좋다*..)", "초록초록 *힐링*", "뛰어노는 게 *제일 좋아*"],
-    "beach": ["바다 *도착*!", "(파도 소리 *힐링*..)", "모래놀이 *삼매경*~"],
+    "beach": ["바다 *도착*!", "(파도 소리 *힐링*..)"],
     "pool": ["물놀이 *최고*!", "첨벙첨벙 *신난다*~", "(물 만난 *물고기*..)"],
-    "snow": ["하얀 *눈*이 왔어요", "눈사람 *만들기*~", "(손 시려도 *행복*..)"],
+    "snow": ["하얀 *눈*이 왔어요", "(손 시려도 *행복*..)"],
     "car": ["어디 가는 *길*~", "(차 타면 *꿀잠* 예약..)", "드라이브 *출발*!"],
-    "bath": ["목욕 *시간*~", "(뽀송뽀송 *해지는 중*..)", "보글보글 *거품 놀이*"],
+    "bath": ["목욕 *시간*~", "(뽀송뽀송 *해지는 중*..)"],
     "sleeping": ["(천사가 *따로 없네*..)", "꿈나라 *여행* 중", "쌔근쌔근 *꿀잠*♥", "(자는 모습 *제일 예뻐*..)"],
     "arcade": ["오늘은 *인형뽑기* 도전", "한 번만 *더*!", "(집중력 *최고치*..)", "제발 *뽑혀라*~"],
     "toy_store": ["장난감 가게 *입성*", "(눈이 *휘둥그레*..)", "고르는 데 *한참*~", "뭐 *살까* 고민 중"],
-    "toys": ["장난감 *삼매경*", "(혼자서도 *잘 놀아요*..)", "오늘의 *놀이*는~", "레고 *장인* 등장"],
+    "toys": ["장난감 *삼매경*", "(혼자서도 *잘 놀아요*..)", "오늘의 *놀이*는~"],
     "drawing": ["꼬마 *화가* 등장", "(뭘 그리는 *걸까*..?)", "오늘의 *작품*~"],
     "book": ["책 읽는 *시간*", "(집중하는 얼굴 *너무 귀여워*..)", "오늘도 *한 뼘* 자라는 중"],
     "zoo": ["동물 *친구들* 만나러~", "(눈을 *못 떼네*..)", "우와 *신기하다*!"],
@@ -258,7 +257,8 @@ SCENE_EMPH.update({"pizza": ["냠냠", "꿀맛"], "chicken": ["냠냠", "꿀맛"
                    "kiss": ["쪽♥"], "hug": ["꼬옥♥"], "graduation": ["축하해!!", "짝짝짝"], "wedding": ["축하해요!!"]})
 NO_LAUGH = {"crying", "hospital", "sleeping", "nap"}     # never pop "ㅋㅋㅋ" here
 _ACTIVE_SCENES = {"sports", "soccer", "basketball", "taekwondo", "trampoline", "bed_jumping", "climbing", "bike",
-                  "playground", "kids_cafe", "amusement", "sledding", "ski", "dance", "sports_day", "park", "kite"}
+                  "playground", "kids_cafe", "amusement", "sledding", "ski", "dance", "sports_day", "park", "kite",
+                  "swing", "slide", "outdoor_gym"}
 
 
 def scene_of(g, holiday_name=None):
@@ -475,7 +475,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                 line = pick(HOLIDAY[hol])
             elif theme and not (theme == "birthday" and hol):
                 line = pick(SCENE_DAY[theme])
-            elif getattr(g, "scene", None) in SCENE:      # the first shot clearly shows something
+            elif getattr(g, "scene", None) in SCENE and _strict_scene(g)[0] == g.scene:   # clearly shows something
                 line = pick(SCENE[g.scene])
             elif d.weekday() >= 5 and rng.random() < 0.5:
                 line = pick(WEEKEND)
@@ -493,7 +493,8 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                     if line:
                         break
             sc = getattr(g, "scene", None)
-            if not line and sc in SCENE and (sc in NO_LAUGH or rng.random() < 0.85):
+            sure, _p = _strict_scene(g)          # a scene caption names things: only when clearly seen
+            if not line and sc in SCENE and sure == sc and (sc in NO_LAUGH or rng.random() < 0.85):
                 line = pick(SCENE[sc])
             if not line:
                 # a mood line only with evidence: laughter really heard, running seen / heard,

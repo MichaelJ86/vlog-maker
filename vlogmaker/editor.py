@@ -921,7 +921,8 @@ def _crop_png(png):
 _FOOD = {"meal", "restaurant", "pizza", "chicken", "noodles", "bbq", "sushi", "fruit", "bakery", "breakfast",
          "snack_street", "dessert", "ice_cream", "juice", "cafe", "cooking", "picnic", "cake"}
 _ACTIVE = {"sports", "soccer", "basketball", "taekwondo", "trampoline", "bed_jumping", "climbing", "bike",
-           "playground", "kids_cafe", "amusement", "sledding", "ski", "dance", "sports_day", "park", "kite"}
+           "playground", "kids_cafe", "amusement", "sledding", "ski", "dance", "sports_day", "park", "kite",
+           "swing", "slide", "outdoor_gym"}
 _WATER = {"pool", "beach", "valley", "sprinkler", "bath", "bubbles_play", "swimming_lesson", "brushing"}
 _FOCUS = {"drawing", "book", "homework", "letter", "puzzle", "clay", "blocks", "music", "toys", "train_toy",
           "performance"}
@@ -970,7 +971,7 @@ def _motion_hi(clips):
     return float(np.percentile(np.concatenate(allm), 85)) if allm else 1e9
 
 
-_RIDE = {"playground", "amusement", "sledding", "ski", "bike"}
+_RIDE = {"playground", "swing", "slide", "amusement", "sledding", "ski", "bike"}
 
 
 def _auto_move(g, fc, big, grp, state):
