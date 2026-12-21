@@ -928,15 +928,18 @@ _FOCUS = {"drawing", "book", "homework", "letter", "puzzle", "clay", "blocks", "
           "performance"}
 _PARTY = {"birthday", "graduation", "hanbok", "wedding", "santa_costume", "halloween", "christmas"}
 _WANT = {"toy_store", "store", "shopping"}
-_GAME = {"arcade", "fishing"}
+_GAME = {"arcade", "fishing", "racing_game"}
+_CLAW = {"claw_machine"}
 _THINK = {"food": ["(뭐부터 먹지..?)", "(한 입만 더..)", "(맛있다..♥)"],
           "focus": ["(집중 중..)", "(음.. 어렵다)", "(거의 다 했어!)"],
           "want": ["(갖고 싶다..)", "(이거 살래..)"],
-          "game": ["(제발 뽑혀라..)", "(조금만 더..)", "(이번엔 꼭..!)"],
+          "game": ["(조금만 더..)", "(이번엔 꼭..!)"],
+          "claw": ["(제발 뽑혀라..)", "(조금만 더..)", "(이번엔 꼭..!)"],
           "sad": ["(토닥토닥..)", "(속상했구나..)"],
           "any": ["(무슨 생각 할까?)", "(헤헤..)", "(오늘 최고야!)", "(또 하고 싶다..)"]}
 _SFX = {"food": ["냠냠", "꿀맛!", "한 입!", "오물오물"], "active": ["슝~", "점프!", "영차!", "씽씽~"],
-        "water": ["첨벙!", "보글보글", "촤악~"], "focus": ["열공!", "쓱쓱", "꼼지락"], "want": ["두근두근"], "game": ["제발~!", "두근두근"],
+        "water": ["첨벙!", "보글보글", "촤악~"], "focus": ["열공!", "쓱쓱", "꼼지락"], "want": ["두근두근"], "game": ["가즈아~!", "두근두근"],
+        "claw": ["제발~!", "두근두근"],
         "party": ["짠!", "축하해!", "빠밤!"], "any": ["뿅!", "짠!", "헤헷"]}
 
 
@@ -946,7 +949,7 @@ def _xgroup(sc):
     if sc in ("sleeping", "nap"):
         return "sleep"
     for name, grp in (("food", _FOOD), ("party", _PARTY), ("active", _ACTIVE), ("water", _WATER),
-                      ("focus", _FOCUS), ("want", _WANT), ("game", _GAME)):
+                      ("focus", _FOCUS), ("want", _WANT), ("claw", _CLAW), ("game", _GAME)):
         if sc in grp:
             return name
     if sc in ("hug", "kiss", "baby"):

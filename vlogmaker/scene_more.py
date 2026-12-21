@@ -92,6 +92,13 @@ MORE = {
     "outdoor_gym": (["outdoor exercise equipment in an apartment complex", "a child on an outdoor fitness machine",
                      "public outdoor gym equipment with metal handles", "a child on a waist twisting exercise machine"],
                     ["*운동* 한 판~", "영차영차 *열심히*~"], "active"),
+    # game centre: the claw machine is told apart from other games (a racing seat is not 인형뽑기)
+    "claw_machine": (["a claw machine full of stuffed toys", "a child playing a claw crane game",
+                      "a child looking into a claw machine"],
+                     ["오늘은 *인형뽑기* 도전", "제발 *뽑혀라*~", "한 번만 *더*!"], "sparkle"),
+    "racing_game": (["a child sitting in an arcade racing game seat with a steering wheel",
+                     "an arcade driving game cabinet with a big screen", "a child holding a steering wheel of a game machine"],
+                    ["꼬마 *레이서* 출발~", "부릉부릉 *운전* 중"], "ride"),
     "train": (["a train ride", "a child looking out of a train window", "a subway train"],
               ["칙칙폭폭 *기차* 여행", "(창밖 *구경* 중..)"], "ride"),
     "bus": (["a child riding a bus", "inside a bus"], ["*버스* 타고 출발~", "(어디 가는 *길*일까..)"], "ride"),

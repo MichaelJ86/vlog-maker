@@ -27,7 +27,7 @@ SCENES = {
     "car": ["a child sitting in a car seat", "the inside of a car while driving", "a view from a car window"],
     "bath": ["a child in a bathtub", "a child taking a bath with bubbles"],
     "sleeping": ["a child sleeping in bed", "a sleeping baby", "a child lying in bed under a blanket"],
-    "arcade": ["a claw machine in an arcade", "an arcade game machine with lights"],
+    "arcade": ["an arcade game machine with lights", "a game center with many arcade machines"],
     "toy_store": ["a toy store with shelves full of toys", "a child shopping for toys in a store", "a child holding a board game box in a store"],
     "toys": ["a child playing with toys on the floor", "a child building with lego blocks", "a child playing with a toy car"],
     "drawing": ["a child drawing with crayons", "a child painting a picture", "a child doing crafts"],
