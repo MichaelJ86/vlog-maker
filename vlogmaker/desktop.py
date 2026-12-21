@@ -127,6 +127,67 @@ class FxButton(QPushButton):
         super().leaveEvent(e)
 
 
+class FxPopup(QFrame):
+    """Little floating card next to an effect button: example pictures + when to use it.
+    It floats on top of the window, so nothing in the window moves when it appears."""
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.ToolTip | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setObjectName("fxpopup")
+        self.setStyleSheet("#fxpopup { background: #ffffff; border: 2px solid " + ACCENT + "; border-radius: 10px; }"
+                           " QLabel { color: #333; background: transparent; }")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
+        self.title = QLabel()
+        self.title.setWordWrap(True)
+        lay.addWidget(self.title)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.pics = []
+        for _ in range(4):
+            lb = QLabel()
+            lb.setFixedSize(104, 122)
+            lb.setScaledContents(True)
+            row.addWidget(lb)
+            self.pics.append(lb)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+    def show_for(self, button, key):
+        from . import expr
+        label, moves, desc = expr.PRESETS[key]
+        shown = 0
+        for j, lb in enumerate(self.pics):
+            p = os.path.join(BASE, "assets", "fx", f"{key}_{j}.jpg")
+            if j < len(moves) and os.path.exists(p):
+                lb.setPixmap(QPixmap(p))
+                lb.setVisible(True)
+                shown += 1
+            else:
+                lb.clear()
+                lb.setVisible(False)
+        many = len(moves) > 1
+        self.title.setText(f"<b>{label}</b><br>{desc or ''}" +
+                           ("<br><span style='color:#888'>(그림 중 하나가 그 장면에 붙어요)</span>" if many else ""))
+        self.title.setFixedWidth(max(1, shown) * 110 - 6 if shown else 240)
+        self.adjustSize()
+        # below the button; above it if there's no room. Never over the button itself.
+        g = button.mapToGlobal(button.rect().bottomLeft())
+        top = button.mapToGlobal(button.rect().topLeft())
+        scr = (button.screen() or QApplication.primaryScreen()).availableGeometry()
+        w, h = self.width(), self.height()
+        x = min(max(scr.left() + 4, g.x()), scr.right() - w - 4)
+        y = g.y() + 6
+        if y + h > scr.bottom() - 4:
+            y = top.y() - h - 6
+        self.move(x, max(scr.top() + 4, y))
+        self.show()
+        self.raise_()
+
+
 class ThumbSignals(QObject):
     done = Signal(str, str, object)   # path, thumb path, clip info (or error str)
 
@@ -339,9 +400,8 @@ class Main(QMainWindow):
         self.fx_keys = list(expr.PRESETS)
         for n, key in enumerate(self.fx_keys):
             b = FxButton(expr.PRESETS[key][0], n)
-            b.setToolTip(expr.PRESETS[key][2] or "")
             b.hovered.connect(self.show_fx_preview)
-            b.left.connect(lambda: self.show_fx_preview(self.fx_group.checkedId()))
+            b.left.connect(self.hide_fx_preview)
             b.setObjectName("fxchoice")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
@@ -350,21 +410,8 @@ class Main(QMainWindow):
         self.fx_group.button(0).setChecked(True)
         self.fx_group.idClicked.connect(self.on_effect)
         ll.addLayout(grid)
-        # what the effect looks like: example pictures + one line on when to use it
-        pv = QHBoxLayout()
-        self.fx_pics = []
-        for _ in range(4):
-            lb = QLabel()
-            lb.setFixedSize(104, 122)
-            lb.setScaledContents(True)
-            pv.addWidget(lb)
-            self.fx_pics.append(lb)
-        self.fx_desc = QLabel()
-        self.fx_desc.setWordWrap(True)
-        self.fx_desc.setObjectName("hint")
-        pv.addWidget(self.fx_desc, 1)
-        ll.addLayout(pv)
-        self.show_fx_preview(0)
+        # what the effect looks like: a floating card next to the button the mouse is on
+        self.fx_popup = FxPopup(self)
         self.count = QLabel("")
         self.count.setObjectName("hint")
         ll.addWidget(self.count)
@@ -678,22 +725,15 @@ class Main(QMainWindow):
             self.caption.setEnabled(len(its) == 1)
 
     def show_fx_preview(self, n):
-        from . import expr
         if n is None or n < 0 or n >= len(self.fx_keys):
             return
-        key = self.fx_keys[n]
-        label, moves, desc = expr.PRESETS[key]
-        for j, lb in enumerate(self.fx_pics):
-            p = os.path.join(BASE, "assets", "fx", f"{key}_{j}.jpg")
-            if j < len(moves) and os.path.exists(p):
-                lb.setPixmap(QPixmap(p))
-                lb.show()
-            else:
-                lb.clear()
-                lb.hide()
-        many = len(moves) > 1
-        self.fx_desc.setText(f"<b>{label}</b><br>{desc or ''}" +
-                             ("<br>(그림 중 하나가 그 장면에 붙어요)" if many else ""))
+        b = self.fx_group.button(n)
+        if b is None or not b.isVisible():
+            return
+        self.fx_popup.show_for(b, self.fx_keys[n])
+
+    def hide_fx_preview(self):
+        self.fx_popup.hide()
 
     def on_effect(self, n):
         its = self.list.selectedItems()
@@ -702,7 +742,6 @@ class Main(QMainWindow):
             self.fx_group.button(0).setChecked(True)
             return
         key = self.fx_keys[n]
-        self.show_fx_preview(n)
         for it in its:
             k = it.data(Qt.UserRole)
             self.clips[k]["effect"] = key
