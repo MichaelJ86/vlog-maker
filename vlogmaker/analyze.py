@@ -25,7 +25,7 @@ def _frames(clip, fast=False):
         # key frames only (about one per second): ~5x quicker for big batches;
         # values are spread back onto the regular 0.2 s grid afterwards
         raw = ffm.pipe(["-skip_frame", "nokey", "-i", clip.path, "-an", "-vf",
-                        f"scale={AW}:{AH},format=gray", "-vsync", "vfr", "-f", "rawvideo", "-"])
+                        f"scale={AW}:{AH},format=gray", *ffm.vfr(), "-f", "rawvideo", "-"])
     else:
         raw = ffm.pipe(["-i", clip.path, "-an", "-vf",
                         f"fps={1/STEP:.3f},scale={AW}:{AH},format=gray",

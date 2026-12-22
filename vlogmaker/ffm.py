@@ -46,6 +46,23 @@ def run(args, quiet=True):
     return r
 
 
+_VFR = None
+
+
+def vfr():
+    """Options for 'keep only real frames': -fps_mode on new ffmpeg (7+ dropped -vsync), -vsync on old."""
+    global _VFR
+    if _VFR is None:
+        try:
+            r = subprocess.run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                "color=c=black:s=16x16:d=0.1", "-fps_mode", "vfr", "-f", "null", "-"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=_NOWINDOW, timeout=30)
+            _VFR = ["-fps_mode", "vfr"] if r.returncode == 0 else ["-vsync", "vfr"]
+        except Exception:
+            _VFR = ["-vsync", "vfr"]
+    return list(_VFR)
+
+
 def pipe(args):
     """Run ffmpeg and return stdout bytes (for raw frame / audio decoding)."""
     cmd = [ffmpeg_bin(), "-hide_banner", "-loglevel", "error"] + [str(a) for a in args]
