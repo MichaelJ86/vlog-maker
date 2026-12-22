@@ -519,11 +519,15 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         _add_time_chips(body, month_mode)
     # a polaroid "photo" freezes the first moment of every new day / month
     out_body = []
+    from . import cards as _cards
+    card_designs = _cards.plan(sum(1 for g in body if g.chapter), st, rng)
     for g in body:
         if g.chapter and date_cards and not short:
             card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
             card.layout = "card"
             card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
+            card.card_design = card_designs.pop(0) if card_designs else "polaroid"
+            card.card_month = month_mode
             card.trans = (day_tr[0], min(day_tr[1], 0.5)) if (out_body or segs) else ("cut", CUT)
             card.orig_volume = 0.0
             card.zoom = st["push_in"]
@@ -708,7 +712,9 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         inputs += ["-i", sfx]
         audio_src = [(len(g.cells), 1.0)]
     elif g.layout == "card":
-        bg, photo = fx.polaroid(g.clip, g.start + 0.3, W, H, st, g.card_text[0], g.card_text[1], wd, idx)
+        from . import cards as _cards
+        bg, photo = _cards.make(getattr(g, "card_design", "polaroid"), g.clip, g.start + 0.3, W, H, st,
+                                g.clip.time.date(), getattr(g, "card_month", False), wd, idx)
         inputs += ["-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", bg, "-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
         fc.append(f"[0:v]fps={FPS},format=yuv420p,{st['grade']}[cb]")
         fc.append(f"[1:v]fps={FPS},format=rgba,fade=t=in:st=0.12:d=0.22:alpha=1[cp]")
