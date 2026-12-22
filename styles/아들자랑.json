@@ -24,9 +24,9 @@
   "orig_volume": 1.0,
   "teaser_orig_volume": 0.6,
 
-  "_전환": "빠르고 경쾌하게. transitions 목록에서 골라 써요 (fade, zoomin, slideleft, slideup, circleopen, smoothleft)",
+  "_전환": "빠르고 경쾌하게. transitions 목록에서 골라 써요 (fade, whip, whipr, flash, zoomin, slideleft, slideup, circleopen)",
   "dissolve": 0.2,
-  "transitions": ["fade", "zoomin", "slideleft", "fade", "circleopen", "slideup"],
+  "transitions": ["fade", "whip", "zoomin", "flash", "whipr", "fade", "slideup"],
 
   "_구성": "예고 콜라주 없이 제일 웃긴 장면으로 바로 시작",
   "intro_collage": false,

@@ -71,7 +71,8 @@ class Seg:
                     chapter=self.chapter, layout=self.layout,
                     trans=list(self.trans) if self.trans else None,
                     clip2=self.clip2.name if self.clip2 else None,
-                    punch=self.punch, slowmo=self.blend, scene=self.scene)
+                    punch=self.punch, slowmo=self.blend, scene=self.scene,
+                    design=getattr(self, "card_design", None))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -500,7 +501,15 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             seen_clip.add(g.clip.name)
             g.caption = captions.get(g.clip.name)
     tlist = st.get("transitions")
+    leak_gap = float(st.get("leak_gap_min", 0))     # a light leak when hours pass within a day
+    last_leak = -9
     for k, g in enumerate(body):
+        if (leak_gap and k and g.trans[0] == "dissolve" and body[k - 1].clip is not g.clip and k - last_leak >= 3
+                and body[k - 1].clip.time.date() == g.clip.time.date()
+                and (g.clip.time - body[k - 1].clip.time).total_seconds() >= leak_gap * 60):
+            g.trans = ("leak", 0.8)
+            last_leak = k
+            continue
         if g.trans[0] == "dissolve":
             g.trans = ("dissolve", float(st.get("dissolve", 0.35)))
             if tlist and k and body[k - 1].clip is not g.clip:
@@ -519,14 +528,37 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         _add_time_chips(body, month_mode)
     # a polaroid "photo" freezes the first moment of every new day / month
     out_body = []
+    from . import cards as _cards
+    card_designs = _cards.plan(sum(1 for g in body if g.chapter), st, rng)
     for g in body:
         if g.chapter and date_cards and not short:
             card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
             card.layout = "card"
             card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
-            card.trans = (day_tr[0], min(day_tr[1], 0.5)) if (out_body or segs) else ("cut", CUT)
+            card.card_design = card_designs.pop(0) if card_designs else "polaroid"
+            card.card_month = month_mode
+            card.trans = ((day_tr[0], day_tr[1] if day_tr[0] == "leak" else min(day_tr[1], 0.5))
+                          if (out_body or segs) else ("cut", CUT))
             card.orig_volume = 0.0
             card.zoom = st["push_in"]
+            card.live = None
+            can_live = card.card_design in _cards.LIVE and g.layout == "single" and g.speed == 1
+            if can_live and g.punch is None and g.start >= card.out_len + 0.1:
+                # footage from just before the shot plays under the card, then the shot follows on
+                card.start = g.start - card.out_len
+                card.live = _cards.LIVE[card.card_design]
+                card.orig_volume = g.orig_volume * 0.85
+                card.zoom = 0.0
+            elif can_live and g.start + card.out_len + g.out_len + 0.6 <= g.clip.duration:
+                # the footage plays on under the card and the shot simply continues after it
+                card.live = _cards.LIVE[card.card_design]
+                card.orig_volume = g.orig_volume * 0.85
+                card.zoom = 0.0
+                g.start += card.out_len
+                if g.punch is not None:
+                    g.punch -= card.out_len
+                    if g.punch < 0.4:
+                        g.punch, g.punch_kind = None, None
             out_body.append(card)
             g.chapter = False
             g.trans = ("dissolve", 0.45)
@@ -708,14 +740,32 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         inputs += ["-i", sfx]
         audio_src = [(len(g.cells), 1.0)]
     elif g.layout == "card":
-        bg, photo = fx.polaroid(g.clip, g.start + 0.3, W, H, st, g.card_text[0], g.card_text[1], wd, idx)
-        inputs += ["-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", bg, "-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
-        fc.append(f"[0:v]fps={FPS},format=yuv420p,{st['grade']}[cb]")
-        fc.append(f"[1:v]fps={FPS},format=rgba,fade=t=in:st=0.12:d=0.22:alpha=1[cp]")
-        fc.append("[cb][cp]overlay=0:0[base]")
-        sfx = fx.sfx_track(os.path.join(wd, f"sfx_{idx}.wav"), D, [("shutter", 0.12)])
+        from . import cards as _cards
+        bg, photo = _cards.make(getattr(g, "card_design", "polaroid"), g.clip, g.start + 0.3, W, H, st,
+                                g.clip.time.date(), getattr(g, "card_month", False), wd, idx)
+        live = getattr(g, "live", None)
+        if live:
+            blur, dim = live
+            inputs += ["-ss", f"{g.start:.3f}", "-t", f"{D + 0.05:.3f}", "-i", g.clip.path]
+            chain = _fit_source(g.clip, W, H, "", g.handle + 0.6).replace("__", "0")
+            soft = ""
+            if blur:
+                r = max(2, int(blur * min(W, H) / 1080 / 4))
+                soft = f",scale={max(16, W // 4)}:{max(16, H // 4)},boxblur={r}:2,scale={W}:{H}"
+            fc.append(f"[0:v]{orient.vf(g.clip)}{chain}{soft},{_look(st, g.clip)},"
+                      f"eq=brightness={(dim - 1) * 0.45:.3f}:saturation={0.75 + 0.25 * dim:.3f}[cb]")
+        else:
+            inputs += ["-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", bg]
+            fc.append(f"[0:v]fps={FPS},format=yuv420p,{st['grade']}[cb]")
+        inputs += ["-threads", "1", "-loop", "1", "-t", f"{D:.3f}", "-i", photo]
+        yexp, snd = _cards.enter(getattr(g, "card_design", "polaroid"), H)
+        fc.append(f"[1:v]fps={FPS},format=rgba,fade=t=in:st=0.05:d=0.25:alpha=1[cp]")
+        fc.append(f"[cb][cp]overlay=x=0:y='{yexp}':eval=frame[base]")
+        sfx = fx.sfx_track(os.path.join(wd, f"sfx_{idx}.wav"), D, [(snd, 0.08)] if snd else [])
         inputs += ["-i", sfx]
         audio_src = [(2, 1.0)]
+        if live and g.clip.has_audio and g.orig_volume > 0:
+            audio_src = [(0, g.orig_volume), (2, 1.0)]
     if g.sfx:
         k_sfx = _count_inputs(inputs)
         inputs += ["-i", fx.sfx_track(os.path.join(wd, f"fx_{idx}.wav"), D, g.sfx)]
@@ -764,11 +814,16 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
             chain += f",fade=t=out:st={max(t0, t1 - 0.3):.3f}:d=0.3:alpha=1"
         elif fade == "in":
             chain += f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1"
+        elif fade == "rise":      # titles: drift up softly into place
+            chain += (f",fade=t=in:st={t0:.2f}:d=0.6:alpha=1,"
+                      f"fade=t=out:st={max(t0, t1 - 0.4):.2f}:d=0.4:alpha=1")
         elif fade:
             chain += (f",fade=t=in:st={t0:.2f}:d=0.35:alpha=1,"
                       f"fade=t=out:st={max(t0, t1 - 0.35):.2f}:d=0.35:alpha=1")
         fc.append(f"{chain}[o{i}]")
-        fc.append(f"[{last}][o{i}]overlay={ox}:{oy}:eof_action=repeat:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[w{i}]")
+        oyx = (f"'{oy}+{int(min(W, H) * 0.035)}*pow(1-clip((t-{t0:.3f})/0.9,0,1),3)'"
+               if fade == "rise" else f"{oy}")
+        fc.append(f"[{last}][o{i}]overlay={ox}:{oyx}:eof_action=repeat:enable='gte(t,{t0:.3f})*lt(t,{t1:.3f})'[w{i}]")
         last = f"w{i}"
     # the push-in / punch-in goes last: ffmpeg filters placed after a per-frame
     # resize can crash, so nothing but pixel-format conversion follows it
@@ -1162,7 +1217,33 @@ def _count_inputs(args):
     return sum(1 for a in args if a == "-i")
 
 
-XF = {"cut": "fade", "dissolve": "fade", "fadewhite": "fadewhite", "fadeblack": "fadeblack"}
+XF = {"cut": "fade", "dissolve": "fade", "fadewhite": "fadewhite", "fadeblack": "fadeblack", "flash": "fadewhite",
+      "leak": "fade", "whip": "slideleft", "whipr": "slideright"}
+
+
+def _leak_png(path, W, H, seed=0):
+    """A warm film light-leak strip (2W x H, glows on black) that slides across a transition."""
+    if os.path.exists(path):
+        return path
+    rng = np.random.default_rng(seed)
+    w, h = max(8, W // 4), max(8, H // 4)
+    yy, xx = np.mgrid[0:h, 0:2 * w].astype(np.float32)
+    inten = np.zeros((h, 2 * w), np.float32)
+    warm = np.zeros((h, 2 * w), np.float32)          # 0 = deep orange, 1 = soft gold
+    for k in range(6):
+        cx, cy = rng.uniform(0, 2 * w), rng.uniform(-0.1 * h, 1.1 * h)
+        r = rng.uniform(0.3, 0.7) * max(w, h)
+        g = np.exp(-((xx - cx) ** 2 + ((yy - cy) * 0.55) ** 2) / (2 * r * r))
+        inten = np.maximum(inten, g * rng.uniform(0.6, 1.0))
+        warm += g * rng.uniform(0, 1)
+    warm = np.clip(warm / (warm.max() + 1e-6), 0, 1)
+    inten = np.clip(inten, 0, 1) ** 1.3 * 0.5        # never washes the picture out to white
+    orange, gold = np.array([255, 105, 40], np.float32), np.array([255, 178, 92], np.float32)
+    col = orange * (1 - warm[..., None]) + gold * warm[..., None]
+    img = np.clip(col * inten[..., None], 0, 255).astype(np.uint8)
+    from PIL import Image as _Im
+    _Im.fromarray(img).resize((2 * W, H), _Im.BILINEAR).save(path)
+    return path
 
 
 _PIECE = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p", "-r", str(FPS),
@@ -1180,7 +1261,7 @@ def _apart(k, a, b):
             f"atrim=start={a / FPS:.6f}:end={b / FPS:.6f},asetpts=PTS-STARTPTS")
 
 
-def _join(files, lens, trans, out, workers=2, check=None):
+def _join(files, lens, trans, out, workers=2, check=None, size=None):
     """Join rendered pieces with cross-fades, a little at a time so memory stays small:
     every shot's middle is cut out as is, every transition is made from just the two short
     overlapping ends, then all the pieces are glued together without re-encoding.
@@ -1212,13 +1293,33 @@ def _join(files, lens, trans, out, workers=2, check=None):
             a0 = nf[i] - k
             fc = (f"{_vpart(0, a0, nf[i])}[va];{_vpart(1, 0, k)}[vb];"
                   f"{_apart(0, a0, nf[i])}[aa];{_apart(1, 0, k)}[ab];")
-            if k >= 2:
+            extra = []
+            if k >= 2 and kind == "leak" and size:
+                # dissolve with a warm light leak sweeping across (screen blend)
+                Wd, Hd = size
+                lp = _leak_png(os.path.join(wd, f"{base}_leak{i % 3}.png"), Wd, Hd, seed=i % 3)
+                extra = ["-loop", "1", "-t", f"{k / F + 0.2:.3f}", "-i", lp]
+                d_ = k / F
+                fc += (f"[va][vb]xfade=transition=fade:duration={d_:.6f}:offset=0,format=gbrp[xv];"
+                       f"[2:v]fps={F},crop={Wd}:{Hd}:x='{Wd}*t/{d_:.4f}':y=0,"
+                       f"fade=t=in:st=0:d={d_ * 0.45:.4f},fade=t=out:st={d_ * 0.55:.4f}:d={d_ * 0.45:.4f},"
+                       f"format=gbrp,trim=end_frame={k},setpts=PTS-STARTPTS[lk];"
+                       f"[xv][lk]blend=all_mode=screen:shortest=1,format=yuv420p[v];"
+                       f"[aa][ab]acrossfade=d={d_:.6f}:c1=qsin:c2=qsin[a]")
+            elif k >= 2 and kind in ("whip", "whipr") and size:
+                # quick slide with a horizontal motion blur in the middle (a camera whip)
+                d_ = k / F
+                bl = max(2, min(1000, int(size[0] * 0.06)))
+                fc += (f"[va][vb]xfade=transition={XF[kind]}:duration={d_:.6f}:offset=0,"
+                       f"avgblur=sizeX={bl}:sizeY=1:enable='between(t,{d_ * 0.15:.4f},{d_ * 0.85:.4f})'[v];"
+                       f"[aa][ab]acrossfade=d={d_:.6f}:c1=qsin:c2=qsin[a]")
+            elif k >= 2:
                 fc += (f"[va][vb]xfade=transition={XF.get(kind, kind)}:duration={k / F:.6f}:offset=0[v];"
                        f"[aa][ab]acrossfade=d={k / F:.6f}:c1=qsin:c2=qsin[a]")
             else:      # one-frame cut: just the incoming frame, sound from the outgoing shot
                 fc += "[vb]null[v];[aa]anull[a];[va]nullsink;[ab]anullsink"
             simple = (f"{_vpart(1, 0, k)}[v];{_apart(0, a0, nf[i])}[a]")
-            jobs.append((2 * i + 1, p, (["-i", files[i], "-i", files[i + 1], "-filter_complex", fc,
+            jobs.append((2 * i + 1, p, (["-i", files[i], "-i", files[i + 1], *extra, "-filter_complex", fc,
                                          "-map", "[v]", "-map", "[a]", *_PIECE, p],
                                         ["-i", files[i], "-i", files[i + 1], "-filter_complex", simple,
                                          "-map", "[v]", "-map", "[a]", *_PIECE, p])))
@@ -1501,11 +1602,12 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                   "motion_hi": _motion_hi(clips)}
         for i, g in enumerate(segs):
             if g.kind == "title":
-                p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle)
+                tdz = str(np.random.default_rng(seed + 11).choice(text.title_designs(st)))
+                p = text.title_card(os.path.join(wd, "title.png"), W, H, st, title, subtitle, tdz)
                 if fun:
                     _pop_in(g, p, 0.3, g.out_len - 0.1, "sparkle")
                 else:
-                    g.overlays.append((p, 0.5, g.out_len - 0.15, True))
+                    g.overlays.append((p, 0.5, g.out_len - 0.15, "rise"))
             if g.kind == "body" and g.chapter:
                 a, b = (_month_texts if chapter_unit(clips) == "month" else _date_texts)(g.clip.time.date())
                 p = text.chapter_label(os.path.join(wd, f"chap_{i}.png"), W, H, st, a, b)
@@ -1612,7 +1714,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         lens = [g.out_len + g.handle for g in segs]
         trans = [g.trans for g in segs]
         body = os.path.join(wd, "body.mkv")
-        _join(outs, lens, trans, body, workers=2, check=_chk)
+        _join(outs, lens, trans, body, workers=2, check=_chk, size=(W, H))
 
         # ---- music + final mix
         _log(progress, 0.9, "배경음악 만드는 중")
