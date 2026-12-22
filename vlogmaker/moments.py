@@ -288,6 +288,21 @@ SON_TIME = {
     "night": ["오늘의 *밤* 기록"],
 }
 
+# 예능: variety-show subtitle voice (evidence only, like 아들자랑)
+VAR_MOOD = {
+    "laugh": ["(현장 *초토화*)", "웃음 *참기 실패*", "(빵 *터짐*)"],
+    "action": ["*전력질주* 시작", "(에너지 *폭발*)", "멈출 생각 *1도 없음*"],
+    "closeup": ["*클로즈업* 들어갑니다", "(이 표정 *무엇*?)"],
+    "crowd": ["*전원 집합*", "(오늘의 *출연진*)"],
+}
+VAR_TIME = {
+    "dawn": ["*새벽* 촬영 시작"],
+    "morning": ["*오프닝* 시작합니다", "오늘의 *첫 촬영*"],
+    "noon": ["*오후 녹화* 시작"],
+    "evening": ["*저녁* 녹화 중"],
+    "night": ["*야간* 촬영 돌입"],
+}
+
 WORDS = [   # (words heard, line)
     (("맛있", "냠냠", "먹자", "먹어"), ["한 입 먹고 *감탄*", "*먹방* 타임", "맛있는 건 *같이* 먹어야 제맛"]),
     (("선물", "열어"), ["두근두근 *선물* 개봉", "뭐가 들었을까 *두근두근*"]),
@@ -399,8 +414,8 @@ def holiday_alias(h):
 
 def add(segs, rng, step, heard=None, every=16.0, tone="family"):
     """Give some body shots a caption. `heard`: {clip path: [(start, end, text)]}."""
-    mood_bank = SON_MOOD if tone == "son" else MOOD
-    time_bank = SON_TIME if tone == "son" else TIME
+    mood_bank = VAR_MOOD if tone == "variety" else SON_MOOD if tone == "son" else MOOD
+    time_bank = VAR_TIME if tone == "variety" else SON_TIME if tone == "son" else TIME
     used_lines = set()
     kind_used = {}
     out = 0
@@ -416,7 +431,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
     body = [g for g in segs if g.kind == "body"]
     total = sum(g.out_len for g in body)
     want = max(2, int(total / every))
-    if tone == "son":         # reels: the very first shot gets a line too
+    if tone in ("son", "variety"):         # reels: the very first shot gets a line too
         every = max(3.0, every)
     last_t, t = -99.0, 0.0
     seen_day = set()
@@ -457,7 +472,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
         line = None
         new_day = d not in seen_day
         seen_day.add(d)
-        if tone != "son":
+        if tone not in ("son", "variety"):
             if new_day or t0 - last_t >= every * 0.8:
                 said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
                                 if x[1] > g.start and x[0] < g.start + g.src_len)
@@ -483,7 +498,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                 line = pick(WEEKDAY[d.weekday()])
             if not line:
                 line = pick(time_bank[_tod(c.time.hour)] +
-                            ([] if tone == "son" else SEASON[_season(c.time.month)]))
+                            ([] if tone in ("son", "variety") else SEASON[_season(c.time.month)]))
         elif t0 - last_t >= every * 0.8:
             said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
                             if x[1] > g.start and x[0] < g.start + g.src_len)
@@ -513,11 +528,11 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
                     kind = "crowd"
                 elif faces[1] >= 0.22:
                     kind = "closeup"
-                elif tone != "son" and sc not in SCENE:     # a known scene never gets a vague line
+                elif tone not in ("son", "variety") and sc not in SCENE:     # a known scene never gets a vague line
                     kind = "night_calm" if night else "calm"
                 else:
                     kind = None
-                if tone == "son" and getattr(g, "punch", None) is not None:
+                if tone in ("son", "variety") and getattr(g, "punch", None) is not None:
                     kind = None        # the reaction (ㅋㅋㅋ / 앗!) says it already
                 if kind and kind_used.get(kind, 0) >= (2 if kind in ("calm", "laugh") else 1):
                     kind = None        # the same kind of line once (calm twice) per video

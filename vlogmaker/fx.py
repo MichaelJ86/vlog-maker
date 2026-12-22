@@ -160,12 +160,15 @@ def polaroid(clip, t, W, H, st, line1, line2, wd, idx):
     card = Image.new("RGBA", (pw + border * 2, ph + border + bottom), (252, 250, 245, 255))
     card.paste(photo, (border, border))
     d = ImageDraw.Draw(card)
-    f1 = text.font(st["font_hand"], int(70 * s))
-    f2 = text.font(st["font_body"], int(30 * s))
-    ty = ph + border + bottom // 2 - int(14 * s)
-    d.text((card.width // 2, ty), line1, font=f1, fill=(74, 62, 54, 255), anchor="mm")
-    if line2:
-        d.text((card.width // 2, ty + int(52 * s)), line2, font=f2, fill=(140, 124, 112, 255), anchor="mm")
+    f1 = text.font(st["font_hand"], int(62 * s))
+    f2 = text.font(st["font_body"], int(26 * s))
+    if line2:      # two lines that never touch: the date, then the English line well below it
+        ty = ph + border + int(bottom * 0.40)
+        d.text((card.width // 2, ty), line1, font=f1, fill=(74, 62, 54, 255), anchor="mm")
+        d.text((card.width // 2, ph + border + int(bottom * 0.80)), line2, font=f2, fill=(150, 134, 122, 255),
+               anchor="mm")
+    else:
+        d.text((card.width // 2, ph + border + bottom // 2), line1, font=f1, fill=(74, 62, 54, 255), anchor="mm")
     ang = float(np.random.default_rng(idx).choice([-3.5, -2.5, 2.5, 3.5]))
     rc = card.rotate(ang, expand=True, resample=Image.BICUBIC)
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))

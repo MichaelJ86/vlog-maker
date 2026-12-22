@@ -17,10 +17,12 @@ MONTH_EN_FULL = ["January", "February", "March", "April", "May", "June", "July",
 MONTH_EN = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
 FAMILY = ["polaroid", "film", "note", "bigdate", "calendar", "postcard", "minimal"]
-SON = ["badge", "burst", "calendar_pop", "polaroid"]
+SON = ["camstamp", "glass", "bignum"]
+VARIETY = ["tvband", "slate"]
 NAMES = {"polaroid": "폴라로이드", "film": "필름", "note": "메모지", "bigdate": "큰 날짜", "calendar": "달력",
          "postcard": "엽서", "minimal": "깔끔한 한 줄", "badge": "동글 배지", "burst": "만화 펑!",
-         "calendar_pop": "알록달록 달력"}
+         "calendar_pop": "알록달록 달력", "tvband": "예능 띠", "slate": "슬레이트", "camstamp": "디카 날짜",
+         "glass": "유리 패널", "bignum": "큰 숫자"}
 
 
 def designs(st):
@@ -28,7 +30,8 @@ def designs(st):
     own = st.get("card_designs")
     if own:
         return [d for d in own if d in NAMES] or ["polaroid"]
-    return list(SON if st.get("moments_tone") == "son" else FAMILY)
+    tone = st.get("moments_tone")
+    return list(SON if tone == "son" else VARIETY if tone == "variety" else FAMILY)
 
 
 def plan(n, st, rng):
@@ -111,7 +114,7 @@ def _texts(d, month_mode):
     if month_mode:
         return (f"{d.month}월", f"{MONTH_EN_FULL[d.month - 1]} {d.year}", f"{d.month:02d}", MONTH_EN[d.month - 1])
     return (f"{d.month}월 {d.day}일 ({'월화수목금토일'[d.weekday()]})",
-            f"{MONTH_EN_FULL[d.month - 1]} {d.day} · {WEEK_EN_FULL[d.weekday()]}", f"{d.day}", MONTH_EN[d.month - 1])
+            f"{MONTH_EN_FULL[d.month - 1]} {d.day}, {WEEK_EN_FULL[d.weekday()]}", f"{d.day}", MONTH_EN[d.month - 1])
 
 
 # ------------------------------------------------------------------ family designs
@@ -409,6 +412,162 @@ def _burst(clip, t, W, H, st, d, month_mode, wd, idx):
     return _save(wd, idx, bg, layer)
 
 
+# ------------------------------------------------------------------ 예능 designs
+def _tvband(clip, t, W, H, st, d, month_mode, wd, idx):
+    """A slanted yellow band across the playing footage with the date, like a show's corner title."""
+    s = min(W, H) / 1080.0
+    im = _frame(clip, t, W, H, wd, idx)
+    bg = Image.eval(im, lambda v: int(v * 0.8))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    big, small, _n, _u = _texts(d, month_mode)
+    f = text.font("Pretendard-ExtraBold.otf", int(80 * s))
+    bh = int(170 * s)
+    band = Image.new("RGBA", (int(math.hypot(W, H)) + 200, bh), (0, 0, 0, 0))
+    db = ImageDraw.Draw(band)
+    db.rectangle((0, 0, band.width, bh), fill=(22, 24, 48, 238))
+    db.rectangle((0, 0, band.width, int(10 * s)), fill=(255, 210, 40, 255))
+    db.rectangle((0, bh - int(10 * s), band.width, bh), fill=(255, 210, 40, 255))
+    db.text((band.width // 2, bh // 2 - int(14 * s)), big, font=f, fill=(255, 255, 255, 255), anchor="mm")
+    db.text((band.width // 2, bh // 2 + int(48 * s)), small, font=text.font("Pretendard-Medium.otf", int(28 * s)),
+            fill=(255, 210, 40, 255), anchor="mm")
+    band = band.rotate(-5, expand=True, resample=Image.BICUBIC)
+    _shadow(layer, band, (W - band.width) // 2, int(H * 0.45) - band.height // 2, s, alpha=90, blur=10, off=(0, 12))
+    return _save(wd, idx, bg, layer)
+
+
+def _slate(clip, t, W, H, st, d, month_mode, wd, idx):
+    """A film-set clapperboard with the date chalked on it."""
+    s = min(W, H) / 1080.0
+    im = _frame(clip, t, W, H, wd, idx)
+    bg = _blur_bg(im, s, 0.6)
+    cw = int(min(W, H) * 0.78)
+    ch = int(cw * 0.72)
+    top = int(ch * 0.2)
+    board = Image.new("RGBA", (cw, ch + top), (0, 0, 0, 0))
+    dbd = ImageDraw.Draw(board)
+    dbd.rounded_rectangle((0, top, cw, ch + top), radius=int(14 * s), fill=(30, 30, 34, 255))
+    stripe = Image.new("RGBA", (cw, top), (240, 240, 240, 255))
+    ds = ImageDraw.Draw(stripe)
+    step = int(cw / 7)
+    for k in range(-1, 9):
+        ds.polygon([(k * step, 0), (k * step + step // 2, 0), (k * step + step // 2 - top, top), (k * step - top, top)],
+                   fill=(30, 30, 34, 255))
+    stripe = stripe.rotate(8, expand=True, resample=Image.BICUBIC, center=(0, top))
+    board.alpha_composite(stripe.crop((0, 0, cw, top + 10)), (0, -6))
+    chalk = (238, 236, 228, 255)
+    for k in (1, 2):
+        yy = top + int(ch * k / 3)
+        dbd.line((int(20 * s), yy, cw - int(20 * s), yy), fill=(110, 110, 118, 255), width=max(1, int(3 * s)))
+    big, small, _n, _u = _texts(d, month_mode)
+    dbd.text((int(36 * s), top + int(ch / 6)), "SCENE", font=text.font(st["font_body"], int(28 * s)), fill=chalk,
+             anchor="lm")
+    dbd.text((cw // 2, top + int(ch / 6)), f"{d.month:02d}{'' if month_mode else f'{d.day:02d}'}",
+             font=text.font(st["font_title"], int(56 * s)), fill=chalk, anchor="mm")
+    dbd.text((cw // 2, top + int(ch / 2)), big, font=text.font(st["font_title"], int(70 * s)), fill=(255, 214, 40, 255),
+             anchor="mm")
+    dbd.text((cw // 2, top + int(ch * 5 / 6)), small, font=text.font(st["font_body"], int(30 * s)), fill=chalk,
+             anchor="mm")
+    board = board.rotate(-3, expand=True, resample=Image.BICUBIC)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    _shadow(layer, board, (W - board.width) // 2, int(H * 0.46) - board.height // 2, s)
+    return _save(wd, idx, bg, layer)
+
+
+# ------------------------------------------------------------------ 아들자랑: clean, modern reels look
+PF = {"light": "Pretendard-Light.otf", "medium": "Pretendard-Medium.otf", "bold": "Pretendard-Bold.otf",
+      "xbold": "Pretendard-ExtraBold.otf"}
+
+
+def _pf(w, size):
+    return text.font(PF[w], size)
+
+
+def _spaced(dr, xy, txt, f, fill, gap, anchor="mm"):
+    """Letter-spaced text (centred on xy)."""
+    widths = [dr.textlength(ch, font=f) for ch in txt]
+    total = sum(widths) + gap * (len(txt) - 1)
+    x = xy[0] - total / 2 if anchor == "mm" else xy[0]
+    for ch, cw in zip(txt, widths):
+        dr.text((x, xy[1]), ch, font=f, fill=fill, anchor="lm")
+        x += cw + gap
+
+
+def _camstamp(clip, t, W, H, st, d, month_mode, wd, idx):
+    """Retro digicam look: viewfinder corners, REC, battery, and the orange date stamp."""
+    s = min(W, H) / 1080.0
+    im = _frame(clip, t, W, H, wd, idx)
+    bg = Image.eval(im, lambda v: int(v * 0.92))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dl = ImageDraw.Draw(layer)
+    m, L, lw = int(60 * s), int(70 * s), max(2, int(4 * s))
+    wht = (255, 255, 255, 230)
+    for (x, y, dx, dy) in ((m, m, 1, 1), (W - m, m, -1, 1), (m, H - m, 1, -1), (W - m, H - m, -1, -1)):
+        dl.line((x, y, x + dx * L, y), fill=wht, width=lw)
+        dl.line((x, y, x, y + dy * L), fill=wht, width=lw)
+    r = int(13 * s)
+    dl.ellipse((m + int(30 * s) - r, m + int(52 * s) - r, m + int(30 * s) + r, m + int(52 * s) + r), fill=(255, 60, 60, 255))
+    dl.text((m + int(56 * s), m + int(52 * s)), "REC", font=_pf("bold", int(34 * s)), fill=wht, anchor="lm")
+    bx, by = W - m - int(110 * s), m + int(36 * s)                        # battery
+    dl.rounded_rectangle((bx, by, bx + int(70 * s), by + int(32 * s)), radius=int(5 * s), outline=wht, width=lw)
+    dl.rectangle((bx + int(70 * s), by + int(10 * s), bx + int(78 * s), by + int(22 * s)), fill=wht)
+    for k in range(3):
+        dl.rectangle((bx + int((8 + k * 20) * s), by + int(7 * s), bx + int((22 + k * 20) * s), by + int(25 * s)), fill=wht)
+    stamp = (f"'{d.year % 100:02d}  {d.month:02d}" if month_mode else f"'{d.year % 100:02d}  {d.month:02d}  {d.day:02d}")
+    f = _pf("bold", int(66 * s))
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    pos = (W - m - int(20 * s), H - m - int(60 * s))
+    ImageDraw.Draw(glow).text(pos, stamp, font=f, fill=(255, 120, 30, 200), anchor="rs")
+    layer.alpha_composite(glow.filter(ImageFilter.GaussianBlur(int(8 * s))))
+    dl = ImageDraw.Draw(layer)
+    dl.text(pos, stamp, font=f, fill=(255, 168, 70, 255), anchor="rs")
+    sub = f"{d.month}월" if month_mode else f"{d.month}월 {d.day}일 {WEEK_KO_FULL[d.weekday()]}"
+    dl.text((m + int(20 * s), H - m - int(60 * s)), sub, font=_pf("medium", int(40 * s)), fill=wht, anchor="ls")
+    return _save(wd, idx, bg, layer)
+
+
+def _glass(clip, t, W, H, st, d, month_mode, wd, idx):
+    """A frosted-glass panel over the footage with a clean, bold date."""
+    s = min(W, H) / 1080.0
+    im = _frame(clip, t, W, H, wd, idx)
+    bg = Image.eval(im, lambda v: int(v * 0.86))
+    pw, ph = int(min(W, H) * 0.66), int(min(W, H) * 0.5)
+    x0, y0 = (W - pw) // 2, int(H * 0.45) - ph // 2
+    patch = _blur_bg(im, s, 1.0, 40).crop((x0, y0, x0 + pw, y0 + ph)).convert("RGBA")
+    patch = Image.alpha_composite(patch, Image.new("RGBA", patch.size, (255, 255, 255, 56)))
+    mask = Image.new("L", (pw, ph), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, pw - 1, ph - 1), radius=int(44 * s), fill=255)
+    panel = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    panel.paste(patch, (0, 0), mask)
+    dp = ImageDraw.Draw(panel)
+    dp.rounded_rectangle((0, 0, pw - 1, ph - 1), radius=int(44 * s), outline=(255, 255, 255, 120), width=max(1, int(2 * s)))
+    big = f"{d.month:02d}" if month_mode else f"{d.month}.{d.day}"
+    dp.text((pw // 2, int(ph * 0.42)), big, font=_pf("xbold", int(ph * 0.42)), fill=(255, 255, 255, 255), anchor="mm")
+    sub = MONTH_EN_FULL[d.month - 1].upper() if month_mode else WEEK_EN_FULL[d.weekday()].upper()
+    _spaced(dp, (pw // 2, int(ph * 0.78)), sub, _pf("medium", int(ph * 0.085)), (255, 255, 255, 235), int(10 * s))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    _shadow(layer, panel, x0, y0, s, alpha=70, blur=26, off=(0, 18))
+    return _save(wd, idx, bg, layer)
+
+
+def _bignum(clip, t, W, H, st, d, month_mode, wd, idx):
+    """A huge outlined day number over the footage, with the month and weekday set small inside it."""
+    s = min(W, H) / 1080.0
+    im = _frame(clip, t, W, H, wd, idx)
+    bg = Image.eval(im, lambda v: int(v * 0.7))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dl = ImageDraw.Draw(layer)
+    num = f"{d.month:02d}" if month_mode else f"{d.day:02d}"
+    cy = int(H * 0.44)
+    dl.text((W // 2, cy), num, font=_pf("xbold", int(min(W, H) * 0.62)), fill=(0, 0, 0, 0), anchor="mm",
+            stroke_width=max(2, int(5 * s)), stroke_fill=(255, 255, 255, 240))
+    top = f"{d.year}" if month_mode else f"{MONTH_EN[d.month - 1]}  {d.year}"
+    _spaced(dl, (W // 2, cy - int(min(W, H) * 0.40)), top, _pf("medium", int(36 * s)), (255, 255, 255, 235), int(8 * s))
+    low = f"{d.month}월" if month_mode else f"{d.month}월 {d.day}일 {WEEK_KO_FULL[d.weekday()]}"
+    dl.text((W // 2, cy + int(min(W, H) * 0.40)), low, font=_pf("bold", int(44 * s)), fill=(255, 255, 255, 255),
+            anchor="mm")
+    return _save(wd, idx, bg, layer)
+
+
 def _polaroid(clip, t, W, H, st, d, month_mode, wd, idx):
     big, small, _n, _u = _texts(d, month_mode)
     return fx.polaroid(clip, t, W, H, st, big, small, wd, idx)
@@ -416,7 +575,8 @@ def _polaroid(clip, t, W, H, st, d, month_mode, wd, idx):
 
 _DRAW = {"polaroid": _polaroid, "film": _film, "note": _note, "bigdate": _bigdate, "calendar": _calendar,
          "postcard": _postcard, "minimal": _minimal, "badge": _badge, "burst": _burst,
-         "calendar_pop": lambda *a: _calendar(*a, pop=True)}
+         "calendar_pop": lambda *a: _calendar(*a, pop=True), "tvband": _tvband, "slate": _slate,
+         "camstamp": _camstamp, "glass": _glass, "bignum": _bignum}
 
 
 # how each card comes in: (overlay y expression of t, H; sound)
@@ -431,6 +591,11 @@ _ENTER = {
     "badge": ("-{H}*0.30*exp(-6*t)*cos(13*t)", "boing"),
     "burst": ("-{H}*0.22*exp(-7*t)*cos(15*t)", "boing"),
     "calendar_pop": ("-{H}*0.45*exp(-6*t)*cos(12*t)", "boing"),
+    "camstamp": ("0", "shutter"),
+    "glass": ("{H}*0.06*pow(1-clip((t-0.05)/0.7,0,1),3)", "whoosh"),
+    "bignum": ("{H}*0.03*pow(1-clip((t-0.05)/1.0,0,1),2)", "whoosh"),
+    "tvband": ("{H}*0.6*pow(1-clip((t-0.02)/0.28,0,1),2)", "dun"),
+    "slate": ("-{H}*0.5*pow(1-clip((t-0.02)/0.35,0,1),2)", "shutter"),
 }
 
 
@@ -438,7 +603,8 @@ _ENTER = {
 # The footage keeps moving under the card and simply carries on into the shot after it.
 LIVE = {"polaroid": (26, 0.72), "film": (26, 0.62), "note": (22, 0.85), "calendar": (26, 0.66),
         "calendar_pop": (22, 0.8), "postcard": (26, 0.64), "bigdate": (0, 0.6), "minimal": (0, 0.82),
-        "burst": (0, 0.8)}
+        "burst": (0, 0.8), "tvband": (0, 0.8), "slate": (24, 0.6), "camstamp": (0, 0.92), "glass": (0, 0.86),
+        "bignum": (0, 0.7)}
 
 
 def enter(design, H):

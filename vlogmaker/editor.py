@@ -1357,13 +1357,15 @@ def _month_texts(d):
 
 def _date_texts(d):
     return (f"{d.month}월 {d.day}일 ({WEEK_KO[d.weekday()]})",
-            f"{MONTH_EN[d.month - 1]} {d.day} · {WEEK_EN[d.weekday()]}")
+            f"{MONTH_EN[d.month - 1]} {d.day}, {WEEK_EN[d.weekday()]}")
 
 
 LIB_POOLS = {   # which song folders suit which moment, per style taste
     "family": {"christmas": ["christmas"], "summer": ["travel", "acoustic", "upbeat"],
                "night": ["calm", "emotional", "piano", "jazz"], "morning": ["morning", "acoustic", "piano", "calm"],
                "day": ["calm", "acoustic", "emotional", "jazz", "piano", "morning"]},
+    "variety": {"christmas": ["christmas", "upbeat", "fun"], "summer": ["upbeat", "fun", "travel"],
+                "night": ["fun", "upbeat"], "morning": ["upbeat", "fun"], "day": ["fun", "upbeat", "comedy", "cute"]},
     "son": {"christmas": ["christmas", "cute"], "summer": ["upbeat", "cute", "travel"],
             "night": ["cute", "calm"], "morning": ["cute", "upbeat", "morning"],
             "day": ["cute", "upbeat", "acoustic"]},
@@ -1630,7 +1632,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")
                     or g.ai_effect not in (None, "none")):
                 _express(g, i, W, H, st, wd, fun_rng, xstate)
-            if fun and g.kind == "title":
+            if fun and g.kind == "title" and st.get("title_deco"):      # hearts around the title (off: too busy)
                 for j, kind in enumerate(("hearts", "sparkles")):
                     near = (W * (0.24 if j == 0 else 0.76), H * (0.3 if j == 0 else 0.68))
                     sp = fx.sticker(os.path.join(wd, f"deco_{i}_{j}.png"), W, H, st, kind, fun_rng, near=near)
@@ -1658,7 +1660,16 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                                      else st.get("ending_text", ""))
                 p = text.ending_card(os.path.join(wd, "end.png"), W, H, st, l1, st.get("ending_sub", ""))
                 g.overlays.append((p, 0.6, g.out_len, True))
-            if g.chip:
+            if g.chip and st.get("situation_tags"):      # 예능: '12월 25일 크리스마스 아침' box
+                from .moments import holiday as _hol
+                tm = g.clip.time
+                tod = ("새벽" if tm.hour < 6 else "아침" if tm.hour < 11 else "낮" if tm.hour < 18
+                       else "저녁" if tm.hour < 21 else "밤")
+                hl = _hol(tm.date())
+                label = f"{tm.month}월 {tm.day}일 " + (f"{hl} " if hl else "") + tod
+                p = text.situation(os.path.join(wd, f"chip_{i}.png"), W, H, st, label)
+                g.overlays.append((p, 0.2, min(g.out_len - 0.1, 3.6), True))
+            elif g.chip:
                 p = fx.time_chip(os.path.join(wd, f"chip_{i}.png"), W, H, st, g.chip)
                 g.overlays.append((p, 0.35, min(g.out_len - 0.1, 3.2), True))
             if g.kind == "cookie":

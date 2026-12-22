@@ -1,0 +1,107 @@
+{
+  "_설명": "스타일 예능. 가족 일상을 한국 예능 프로그램처럼: 굵은 노란 자막, 왼쪽 위 상황 자막, 리액션 줌과 효과음, 휙휙 넘어가는 전환. (특정 방송의 로고·음악·화면은 쓰지 않아요)",
+  "name": "예능",
+  "description": "우리집 예능 (1~3분). 쨍한 색감, 굵은 노란 자막과 빨간 강조, 왼쪽 위 상황 자막(날짜·시간), 웃음·놀람 순간 줌과 효과음, 휙 넘김 전환, 예능 띠·슬레이트 날짜 카드",
+  "aspect": "auto",
+  "grade": "eq=contrast=1.08:saturation=1.2:gamma=1.03:brightness=0.01,colorbalance=rs=0.015:bs=-0.01,curves=all='0/0.02 0.5/0.52 1/0.99'",
+  "grain": 0,
+  "vignette": false,
+  "push_in": 0.05,
+  "music": "auto",
+  "music_pools": {
+    "day": [
+      "bright",
+      "citypop",
+      "ukulele"
+    ],
+    "morning": [
+      "bright",
+      "ukulele"
+    ],
+    "night": [
+      "citypop",
+      "bright"
+    ],
+    "summer": [
+      "citypop",
+      "bright",
+      "ukulele"
+    ]
+  },
+  "music_volume": 0.45,
+  "duck_threshold": 0.03,
+  "orig_volume": 1.0,
+  "teaser_orig_volume": 0.7,
+  "_전환": "거의 컷처럼 짧게, 가끔 휙 넘김·번쩍. transitions 목록에서 골라 써요",
+  "dissolve": 0.12,
+  "transitions": [
+    "fade",
+    "whip",
+    "fade",
+    "flash",
+    "whipr",
+    "fade",
+    "zoomin"
+  ],
+  "day_fade": [
+    "flash",
+    0.3
+  ],
+  "intro_collage": true,
+  "title_pick": "fun",
+  "intro_cuts": 4,
+  "intro_cut_beats": 2,
+  "title_beats": 4,
+  "ending_beats": 5,
+  "cut_beats": [
+    4,
+    6,
+    6,
+    8
+  ],
+  "min_shot": 3.5,
+  "target_ratio": 0.35,
+  "min_length": 40,
+  "max_length": 180,
+  "max_length_many": 240,
+  "slowmo": true,
+  "cookie": true,
+  "fun": true,
+  "punch_gap": 2,
+  "punch_sounds": [
+    "laugh",
+    "scream",
+    "cheer"
+  ],
+  "moments": true,
+  "moments_tone": "variety",
+  "moments_every": 7,
+  "date_stamp": false,
+  "time_chips": true,
+  "situation_tags": true,
+  "date_cards": true,
+  "stamp_format": "%Y. %m. %d",
+  "font_title": "Jua-Regular.ttf",
+  "font_body": "Jua-Regular.ttf",
+  "font_caption": "Jua-Regular.ttf",
+  "font_hand": "Jua-Regular.ttf",
+  "font_stamp": "Jua-Regular.ttf",
+  "font_sticker": "Jua-Regular.ttf",
+  "caption_size": 62,
+  "caption_bottom": 0.12,
+  "caption_color": "#ffe14d",
+  "accent": "#ff4d6d",
+  "caption_outline": true,
+  "caption_stroke": 7,
+  "caption_stroke_color": "#1e1630",
+  "emph_color": "#ffe14d",
+  "title_size": 110,
+  "title_color": "#ffffff",
+  "title_kicker": "우리집 예능",
+  "stamp_color": "#ffffff",
+  "default_title": "오늘의 미션",
+  "ending_text": "다음 주에 계속",
+  "ending_text_long": "우리집 예능, 계속됩니다",
+  "ending_sub": "",
+  "cookie_label": "미공개 영상"
+}

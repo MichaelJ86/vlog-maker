@@ -69,19 +69,22 @@ def _scale(w, h):
 
 
 TITLE_FAMILY = ["classic", "letter", "magazine", "emblem"]
-TITLE_SON = ["pop", "sticker", "rainbow"]
+TITLE_SON = ["clean", "rec", "editorial"]
+TITLE_VARIETY = ["slab", "broadcast"]
 
 
 def title_designs(st):
     own = st.get("title_designs")
     if own:
         return list(own)
-    return list(TITLE_SON if st.get("moments_tone") == "son" else TITLE_FAMILY)
+    tone = st.get("moments_tone")
+    return list(TITLE_SON if tone == "son" else TITLE_VARIETY if tone == "variety" else TITLE_FAMILY)
 
 
 def title_card(path, w, h, st, title, subtitle, design="classic"):
     fn = {"letter": _t_letter, "magazine": _t_magazine, "emblem": _t_emblem, "sticker": _t_sticker,
-          "rainbow": _t_rainbow}.get(design)
+          "rainbow": _t_rainbow, "variety": _t_variety, "slab": _t_slab, "clean": _t_clean, "rec": _t_rec,
+          "editorial": _t_editorial, "broadcast": _t_broadcast}.get(design)
     if fn:
         try:
             return fn(path, w, h, st, title or "", subtitle or "")
@@ -233,6 +236,198 @@ def _t_rainbow(path, w, h, st, title, subtitle):
     return c.save(path)
 
 
+def _t_variety(path, w, h, st, title, subtitle):
+    """예능: chunky yellow title with a thick dark outline on a red explosion, a small 'episode' tag."""
+    import math
+    s = _scale(w, h)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(out)
+    cx, cy = w // 2, int(h * 0.42)
+    R = int(min(w, h) * 0.36)
+    pts = []
+    for i in range(32):
+        a = math.radians(i * 360 / 32 - 90)
+        rr = R * (1.0 if i % 2 == 0 else 0.74) * (1.0 + 0.08 * math.sin(i * 1.7))
+        pts.append((cx + rr * math.cos(a) * 1.25, cy + rr * math.sin(a) * 0.82))
+    d.polygon([(x + 10 * s, y + 14 * s) for x, y in pts], fill=(0, 0, 0, 90))
+    d.polygon(pts, fill=(235, 52, 70, 255), outline=(30, 20, 40, 255))
+    lines = _lines(title)
+    tf = font(st["font_title"], int(st.get("title_size", 110) * s))
+    while max(d.textlength(ln, font=tf) for ln in lines) > R * 2.3 and tf.size > 40:
+        tf = font(st["font_title"], int(tf.size * 0.9))
+    y0 = cy - (len(lines) - 1) * int(tf.size * 0.55)
+    for i, ln in enumerate(lines):
+        d.text((cx + 6 * s, y0 + i * int(tf.size * 1.1) + 8 * s), ln, font=tf, fill=(20, 16, 40, 255), anchor="mm",
+               stroke_width=max(6, int(12 * s)), stroke_fill=(20, 16, 40, 255))
+        d.text((cx, y0 + i * int(tf.size * 1.1)), ln, font=tf, fill=_rgba(st.get("caption_color", "#ffe14d")),
+               anchor="mm", stroke_width=max(6, int(12 * s)), stroke_fill=(20, 16, 40, 255))
+    tag = st.get("title_kicker") or "우리집 예능"
+    tf2 = font(st["font_body"], int(40 * s))
+    tw = int(d.textlength(tag, font=tf2)) + int(50 * s)
+    ty = cy - int(R * 0.82) - int(40 * s)
+    d.rounded_rectangle((cx - tw // 2, ty - int(32 * s), cx + tw // 2, ty + int(32 * s)), radius=int(12 * s),
+                        fill=(20, 16, 40, 255))
+    d.text((cx, ty), tag, font=tf2, fill=(255, 255, 255, 255), anchor="mm")
+    if subtitle:
+        d.text((cx, cy + int(R * 0.82) + int(50 * s)), subtitle, font=font(st["font_body"], int(40 * s)),
+               fill=(255, 255, 255, 255), anchor="mm", stroke_width=max(3, int(6 * s)), stroke_fill=(20, 16, 40, 255))
+    out.save(path)
+    return path
+
+
+def _t_slab(path, w, h, st, title, subtitle):
+    """예능: the title on a slanted colour slab across the screen, like a show's corner title."""
+    s = _scale(w, h)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    lines = _lines(title)
+    tf = font(_PF["xbold"], int(96 * s))
+    d0 = ImageDraw.Draw(out)
+    bh = len(lines) * int(tf.size * 1.15) + int(70 * s)
+    band = Image.new("RGBA", (int(w * 1.4), bh), (0, 0, 0, 0))
+    db = ImageDraw.Draw(band)
+    db.rectangle((0, 0, band.width, bh), fill=(22, 24, 48, 240))
+    db.rectangle((0, 0, band.width, int(10 * s)), fill=(255, 210, 40, 255))
+    db.rectangle((0, bh - int(10 * s), band.width, bh), fill=(255, 210, 40, 255))
+    for i, ln in enumerate(lines):
+        db.text((band.width // 2, int(35 * s) + int(tf.size * 0.6) + i * int(tf.size * 1.15)), ln, font=tf,
+                fill=(255, 255, 255, 255), anchor="mm")
+    band = band.rotate(5, expand=True, resample=Image.BICUBIC)
+    out.alpha_composite(band, ((w - band.width) // 2, int(h * 0.42) - band.height // 2))
+    tag = st.get("title_kicker") or "우리집 예능"
+    tf2 = font(_PF["bold"], int(36 * s))
+    tw = int(d0.textlength(tag, font=tf2)) + int(50 * s)
+    x0, y0 = int(w * 0.08), int(h * 0.42) - band.height // 2 - int(40 * s)
+    d0.rounded_rectangle((x0, y0 - int(34 * s), x0 + tw, y0 + int(34 * s)), radius=int(10 * s), fill=(255, 210, 40, 255))
+    d0.text((x0 + tw // 2, y0), tag, font=tf2, fill=(22, 24, 48, 255), anchor="mm")
+    if subtitle:
+        d0.text((w // 2, int(h * 0.42) + band.height // 2 + int(40 * s)), subtitle,
+                font=font(st["font_body"], int(40 * s)), fill=(255, 255, 255, 255), anchor="mm",
+                stroke_width=max(3, int(6 * s)), stroke_fill=(20, 16, 40, 255))
+    out.save(path)
+    return path
+
+
+_PF = {"light": "Pretendard-Light.otf", "medium": "Pretendard-Medium.otf", "bold": "Pretendard-Bold.otf",
+       "xbold": "Pretendard-ExtraBold.otf"}
+
+
+def _spaced(c, xy, txt, f, fill, gap, shadow=0.4):
+    d = ImageDraw.Draw(c.img)
+    widths = [d.textlength(ch, font=f) for ch in txt]
+    x = xy[0] - (sum(widths) + gap * (len(txt) - 1)) / 2
+    for ch, cw in zip(txt, widths):
+        c.text((x, xy[1]), ch, f, fill, anchor="lm", shadow=shadow)
+        x += cw + gap
+
+
+def _t_clean(path, w, h, st, title, subtitle):
+    """아들자랑: bold modern sans, left-aligned low, a short accent bar and a spaced date."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    x = int(w * 0.08)
+    lines = _lines(title)
+    tf = font(_PF["xbold"], int(96 * s))
+    y = int(h * 0.72) - (len(lines) - 1) * int(tf.size * 1.12)
+    ImageDraw.Draw(c.img).rectangle((x, y - int(tf.size * 1.05), x + int(64 * s), y - int(tf.size * 1.05) + int(8 * s)),
+                                    fill=_rgba(st.get("accent", "#ff6f9c")))
+    for i, ln in enumerate(lines):
+        c.text((x, y + i * int(tf.size * 1.12)), ln, tf, "#ffffff", anchor="ls", shadow=0.45)
+    if subtitle:
+        c.text((x, y + (len(lines) - 1) * int(tf.size * 1.12) + int(64 * s)), " ".join(subtitle.replace(" ", "")),
+               font(_PF["medium"], int(30 * s)), "#ffffff", anchor="ls", shadow=0.45)
+    return c.save(path)
+
+
+def _t_rec(path, w, h, st, title, subtitle):
+    """아들자랑: camcorder viewfinder with REC, the title centred and an orange date stamp."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    d = ImageDraw.Draw(c.img)
+    m, L, lw = int(60 * s), int(70 * s), max(2, int(4 * s))
+    for (x, y, dx, dy) in ((m, m, 1, 1), (w - m, m, -1, 1), (m, h - m, 1, -1), (w - m, h - m, -1, -1)):
+        d.line((x, y, x + dx * L, y), fill=(255, 255, 255, 230), width=lw)
+        d.line((x, y, x, y + dy * L), fill=(255, 255, 255, 230), width=lw)
+    r = int(13 * s)
+    d.ellipse((m + int(30 * s) - r, m + int(52 * s) - r, m + int(30 * s) + r, m + int(52 * s) + r), fill=(255, 60, 60, 255))
+    c.text((m + int(56 * s), m + int(52 * s)), "REC", font(_PF["bold"], int(34 * s)), "#ffffff", anchor="lm", shadow=0.3)
+    lines = _lines(title)
+    tf = font(_PF["xbold"], int(92 * s))
+    cy = int(h * 0.46) - (len(lines) - 1) * int(tf.size * 0.56)
+    for i, ln in enumerate(lines):
+        c.text((w // 2, cy + i * int(tf.size * 1.12)), ln, tf, "#ffffff", shadow=0.5)
+    if subtitle:
+        m2 = re.findall(r"\d+", subtitle)
+        stamp = f"'{m2[0][-2:]}  {m2[1]}  {m2[2]}" if len(m2) >= 3 else subtitle
+        c.text((w - m - int(20 * s), h - m - int(60 * s)), stamp, font(_PF["bold"], int(58 * s)), "#ffa846",
+               anchor="rs", shadow=0.25)
+    return c.save(path)
+
+
+def _t_editorial(path, w, h, st, title, subtitle):
+    """아들자랑: a light, airy lockup: small spaced kicker, big light-weight title, hairlines."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    cy = int(h * 0.44)
+    kick = (st.get("title_kicker") or "MY BOY").upper()
+    _spaced(c, (w // 2, cy - int(120 * s)), kick, font(_PF["medium"], int(28 * s)), "#ffffff", int(10 * s))
+    lines = _lines(title)
+    tf = font(_PF["light"], int(104 * s))
+    for i, ln in enumerate(lines):
+        c.text((w // 2, cy + i * int(tf.size * 1.15)), ln, tf, "#ffffff", shadow=0.45)
+    yb = cy + (len(lines) - 1) * int(tf.size * 1.15) + int(tf.size * 0.85)
+    c.line([(w // 2 - int(110 * s), yb), (w // 2 + int(110 * s), yb)], "#ffffff", max(1, int(2 * s)))
+    if subtitle:
+        _spaced(c, (w // 2, yb + int(46 * s)), subtitle.replace(" ", ""), font(_PF["medium"], int(26 * s)), "#ffffff",
+                int(4 * s))
+    return c.save(path)
+
+
+def _t_broadcast(path, w, h, st, title, subtitle):
+    """예능: a broadcast lower-third: navy plate, yellow edge, white title, small program tag."""
+    s = _scale(w, h)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(out)
+    lines = _lines(title)
+    tf = font(_PF["xbold"], int(84 * s))
+    tw = max(d.textlength(ln, font=tf) for ln in lines)
+    x0, y1 = int(w * 0.06), int(h * 0.80)
+    bh = len(lines) * int(tf.size * 1.2) + int(50 * s)
+    y0 = y1 - bh
+    d.rectangle((x0 + 8 * s, y0 + 10 * s, x0 + tw + int(90 * s) + 8 * s, y1 + 10 * s), fill=(0, 0, 0, 90))
+    d.rectangle((x0, y0, x0 + tw + int(90 * s), y1), fill=(22, 24, 48, 240))
+    d.rectangle((x0, y0, x0 + int(14 * s), y1), fill=(255, 210, 40, 255))
+    for i, ln in enumerate(lines):
+        d.text((x0 + int(50 * s), y0 + int(25 * s) + int(tf.size * 0.55) + i * int(tf.size * 1.2)), ln, font=tf,
+               fill=(255, 255, 255, 255), anchor="lm")
+    tag = st.get("title_kicker") or "우리집 예능"
+    f2 = font(_PF["bold"], int(34 * s))
+    t2 = d.textlength(tag, font=f2) + int(40 * s)
+    d.rectangle((x0, y0 - int(60 * s), x0 + t2, y0), fill=(255, 210, 40, 255))
+    d.text((x0 + int(20 * s), y0 - int(30 * s)), tag, font=f2, fill=(22, 24, 48, 255), anchor="lm")
+    if subtitle:
+        d.text((x0 + int(4 * s), y1 + int(44 * s)), subtitle, font=font(_PF["medium"], int(32 * s)),
+               fill=(255, 255, 255, 255), anchor="lm", stroke_width=max(2, int(3 * s)), stroke_fill=(22, 24, 48, 200))
+    out.save(path)
+    return path
+
+
+def situation(path, w, h, st, label):
+    """예능 situation tag, top left: a dark box with a yellow bar, e.g. '12월 25일 크리스마스 아침'."""
+    s = _scale(w, h)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(out)
+    f = font(_PF["bold"], int(36 * s))
+    tw = int(d.textlength(label, font=f))
+    x0, y0 = int(40 * s), int(h * 0.06)
+    bh = int(64 * s)
+    d.rectangle((x0 + 6 * s, y0 + 6 * s, x0 + tw + int(52 * s) + 6 * s, y0 + bh + 6 * s), fill=(0, 0, 0, 80))
+    d.rectangle((x0, y0, x0 + tw + int(52 * s), y0 + bh), fill=(20, 16, 40, 235))
+    d.rectangle((x0, y0, x0 + int(12 * s), y0 + bh), fill=(255, 214, 40, 255))
+    d.text((x0 + int(32 * s), y0 + bh // 2), label, font=f, fill=(255, 255, 255, 255), anchor="lm")
+    out.save(path)
+    return path
+
+
 def _t_classic(path, w, h, st, title, subtitle):
     s = _scale(w, h)
     c = Canvas(w, h)
@@ -337,7 +532,9 @@ def caption(path, w, h, st, text):
         for p, e in ln:
             f = big if e else base
             c.text((x, y0 + i * lh), p, f, st["accent"] if e else st["caption_color"],
-                   anchor="ls", shadow=0 if box else 0.75, stroke=max(1, int(2 * s)) if st.get("caption_outline") else 0)
+                   anchor="ls", shadow=0 if box else 0.75,
+                   stroke=max(1, int(st.get("caption_stroke", 2) * s)) if st.get("caption_outline") else 0,
+                   stroke_fill=st.get("caption_stroke_color", "#000000"))
             x += d.textlength(p, font=f)
     return c.save(path)
 

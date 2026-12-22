@@ -67,6 +67,10 @@ _STYLE_GUIDE = {
 - 효과는 장면에 딱 맞고 임팩트가 있을 때만, 한 장면에 하나만, 전체에서 3~4장면에 하나 정도까지만 써요.
   웃음소리가 실제로 들린 곳에만 웃음 효과, 정말 놀란 순간에만 놀람 효과, 옆으로 달려갈 때만 run, 그네·미끄럼틀처럼
   화면 전체가 휙 움직일 때만 wind.""",
+    "variety": """스타일: 예능 (가족 일상을 한국 예능 프로그램처럼. 굵은 노란 자막, 상황 자막, 리액션).
+- 자막은 예능 PD의 말투로 짧고 재치 있게: "(현장 초토화)", "웃음 참기 실패", "전원 집합", "오늘의 미션: 선물 개봉".
+  실제로 보이고 들린 것에서만 소재를 찾아요. 출연자 이름이나 화면에 없는 사람은 지어내지 않아요.
+- 효과는 웃음·놀람·환호가 실제로 있을 때만, 한 장면에 하나만.""",
 }
 
 _RULES = """당신은 한국 가족 브이로그의 전문 편집자예요. 아래 장면들(시간 순서, 각 장면 가운데 사진 1장)에 붙일 자막을 정해요.
@@ -115,13 +119,13 @@ def direct(segs, st, heard, holiday_fn, progress=None):
     import anthropic
     from . import scene, sound
 
-    tone = "son" if st.get("moments_tone") == "son" else "family"
+    tone = st.get("moments_tone") if st.get("moments_tone") in ("son", "variety") else "family"
     shots = [(i, g) for i, g in enumerate(segs) if g.kind == "body" and g.layout in ("single", "split")]
     if not shots:
         return "장면 없음"
     content = [{"type": "text", "text": _RULES + "\n" + _STYLE_GUIDE[tone] +
                 ("\n\n효과 목록 (effect 값):\n" + "\n".join(f"- {k}: {v}" for k, v in _EFFECTS.items())
-                 if tone == "son" else "") + "\n\n장면 목록:"}]
+                 if tone != "family" else "") + "\n\n장면 목록:"}]
     log_in = []
     for n, (i, g) in enumerate(shots):
         if progress:
@@ -185,7 +189,7 @@ def direct(segs, st, heard, holiday_fn, progress=None):
         cap = (o.get("caption") or "").strip()
         g.caption = cap or None
         g.auto_caption = bool(cap)
-        g.ai_effect = o.get("effect") if tone == "son" else "none"
+        g.ai_effect = o.get("effect") if tone != "family" else "none"
         used += bool(cap)
     # the log: inputs, decisions and reasons -> later taught to the PC rules
     try:
