@@ -68,7 +68,172 @@ def _scale(w, h):
     return min(w, h) / 1080.0
 
 
-def title_card(path, w, h, st, title, subtitle):
+TITLE_FAMILY = ["classic", "letter", "magazine", "emblem"]
+TITLE_SON = ["pop", "sticker", "rainbow"]
+
+
+def title_designs(st):
+    own = st.get("title_designs")
+    if own:
+        return list(own)
+    return list(TITLE_SON if st.get("moments_tone") == "son" else TITLE_FAMILY)
+
+
+def title_card(path, w, h, st, title, subtitle, design="classic"):
+    fn = {"letter": _t_letter, "magazine": _t_magazine, "emblem": _t_emblem, "sticker": _t_sticker,
+          "rainbow": _t_rainbow}.get(design)
+    if fn:
+        try:
+            return fn(path, w, h, st, title or "", subtitle or "")
+        except Exception:
+            pass
+    return _t_classic(path, w, h, st, title, subtitle)
+
+
+def _lines(title):
+    return [x for x in (title or "").split("\\n") if x] or [""]
+
+
+def _t_letter(path, w, h, st, title, subtitle):
+    """Hand-written title low on the left, like a diary page laid over the film."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    x = int(w * 0.08)
+    lines = _lines(title)
+    tf = font(st["font_hand"], int(st.get("title_size", 92) * s * 1.05))
+    y = int(h * 0.74) - (len(lines) - 1) * int(tf.size * 1.1)
+    c.text((x, y - int(tf.size * 0.95)), (st.get("title_kicker") or "our day").lower(),
+           font(st["font_title"], int(34 * s)), st["title_color"], anchor="ls", shadow=0.45)
+    for i, ln in enumerate(lines):
+        c.text((x, y + i * int(tf.size * 1.1)), ln, tf, st["title_color"], anchor="ls", shadow=0.5)
+    yb = y + (len(lines) - 1) * int(tf.size * 1.1) + int(30 * s)
+    c.line([(x, yb), (x + int(90 * s), yb)], st["title_color"], max(2, int(3 * s)))
+    if subtitle:
+        c.text((x, yb + int(50 * s)), subtitle, font(st["font_body"], int(34 * s)), st["title_color"], anchor="ls",
+               shadow=0.5)
+    return c.save(path)
+
+
+def _t_magazine(path, w, h, st, title, subtitle):
+    """Magazine cover: a big thin date number, a hairline, then the serif title and spaced date."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    m = re.findall(r"\d+", subtitle or "")
+    # one day -> "12.25"; a range of days -> the year
+    big = ".".join(m[1:3]) if len(m) == 3 else (m[0] if m else "")
+    cy = int(h * 0.40)
+    if big:
+        c.text((w // 2, cy - int(60 * s)), big, font(st["font_title"], int(230 * s)), st["title_color"], shadow=0.35)
+    y = cy + int(90 * s)
+    c.line([(w // 2 - int(150 * s), y), (w // 2 + int(150 * s), y)], st["title_color"], max(1, int(2 * s)))
+    tf = font(st["font_title"], int(st.get("title_size", 92) * s * 0.75))
+    lines = _lines(title)
+    for i, ln in enumerate(lines):
+        c.text((w // 2, y + int(tf.size * 1.0) + i * int(tf.size * 1.2)), ln, tf, st["title_color"], shadow=0.5)
+    if m:
+        small = " ".join(m[0]) if len(m) == 3 else (subtitle or "")
+        c.text((w // 2, y + int(tf.size * 1.0) + len(lines) * int(tf.size * 1.2) + int(10 * s)),
+               small, font(st["font_body"], int(28 * s)), st["title_color"], shadow=0.5)
+    return c.save(path)
+
+
+def _t_emblem(path, w, h, st, title, subtitle):
+    """A round emblem: double ring, kicker on top, title in the middle, date below."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    cx, cy = w // 2, int(h * 0.45)
+    R = int(min(w, h) * 0.34)
+    col = _rgba(st["title_color"])
+    for img, a in ((c.shadow, 120), (c.img, 255)):
+        d = ImageDraw.Draw(img)
+        fill = (0, 0, 0, a) if img is c.shadow else col
+        off = int(3 * s) if img is c.shadow else 0
+        d.ellipse((cx - R, cy - R + off, cx + R, cy + R + off), outline=fill, width=max(2, int(4 * s)))
+        r2 = R - int(16 * s)
+        d.ellipse((cx - r2, cy - r2 + off, cx + r2, cy + r2 + off), outline=fill, width=max(1, int(2 * s)))
+    ImageDraw.Draw(c.img).ellipse((cx - R + int(22 * s), cy - R + int(22 * s), cx + R - int(22 * s),
+                                   cy + R - int(22 * s)), fill=(0, 0, 0, 60))
+    c.text((cx, cy - int(R * 0.52)), (st.get("title_kicker") or "vlog").upper(), font(st["font_body"], int(30 * s)),
+           st["title_color"], shadow=0.3)
+    lines = _lines(title)
+    tf = font(st["font_title"], int(min(st.get("title_size", 92), 84) * s))
+    y0 = cy - (len(lines) - 1) * int(tf.size * 0.6)
+    for i, ln in enumerate(lines):
+        c.text((cx, y0 + i * int(tf.size * 1.2)), ln, tf, st["title_color"], shadow=0.4)
+    if subtitle:
+        c.text((cx, cy + int(R * 0.55)), subtitle, font(st["font_body"], int(28 * s)), st["title_color"], shadow=0.3)
+    for k in (-1, 1):
+        ImageDraw.Draw(c.img).text((cx + k * int(R * 0.62), cy - int(R * 0.52)), "·",
+                                   font=font(st["font_body"], int(40 * s)), fill=col, anchor="mm")
+    return c.save(path)
+
+
+def _t_sticker(path, w, h, st, title, subtitle):
+    """아들자랑: the title on a tilted, rounded colour sticker with a date pill."""
+    s = _scale(w, h)
+    lines = _lines(title)
+    tf = font(st["font_title"], int(st.get("title_size", 104) * s))
+    d0 = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    tw = max(int(d0.textlength(ln, font=tf)) for ln in lines) + int(110 * s)
+    th = len(lines) * int(tf.size * 1.2) + int(80 * s)
+    acc = _rgba(st.get("accent", "#ff6f9c"))
+    card = Image.new("RGBA", (tw + 40, th + 40), (0, 0, 0, 0))
+    dc = ImageDraw.Draw(card)
+    dc.rounded_rectangle((20, 20, 20 + tw, 20 + th), radius=int(40 * s), fill=(255, 255, 255, 255))
+    dc.rounded_rectangle((20 + int(12 * s), 20 + int(12 * s), 20 + tw - int(12 * s), 20 + th - int(12 * s)),
+                         radius=int(30 * s), fill=acc)
+    for i, ln in enumerate(lines):
+        dc.text((20 + tw // 2, 20 + int(40 * s) + int(tf.size * 0.6) + i * int(tf.size * 1.2)), ln, font=tf,
+                fill=(255, 255, 255, 255), anchor="mm")
+    card = card.rotate(-4, expand=True, resample=Image.BICUBIC)
+    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    sh = Image.new("RGBA", card.size, (0, 0, 0, 0))
+    sh.paste((0, 0, 0, 90), (0, 0), card.split()[3])
+    sh = sh.filter(ImageFilter.GaussianBlur(int(12 * s)))
+    x, y = (w - card.width) // 2, int(h * 0.42) - card.height // 2
+    out.alpha_composite(sh, (x + int(8 * s), y + int(14 * s)))
+    out.alpha_composite(card, (x, y))
+    if subtitle:
+        sf = font(st["font_body"], int(40 * s))
+        pw = int(d0.textlength(subtitle, font=sf)) + int(60 * s)
+        ph = int(70 * s)
+        py = y + card.height + int(24 * s)
+        d = ImageDraw.Draw(out)
+        d.rounded_rectangle(((w - pw) // 2, py, (w + pw) // 2, py + ph), radius=ph // 2, fill=(255, 255, 255, 240))
+        d.text((w // 2, py + ph // 2), subtitle, font=sf, fill=acc, anchor="mm")
+    out.save(path)
+    return path
+
+
+def _t_rainbow(path, w, h, st, title, subtitle):
+    """아들자랑: chunky letters, each in its own bright colour with a thick white outline."""
+    s = _scale(w, h)
+    c = Canvas(w, h)
+    cols = ["#ff6f9c", "#ffb340", "#5cc8ff", "#7ed957", "#b98cff"]
+    tf = font(st["font_title"], int(st.get("title_size", 104) * s * 1.1))
+    lines = _lines(title)
+    d = ImageDraw.Draw(c.img)
+    cy = int(h * 0.42) - (len(lines) - 1) * int(tf.size * 0.6)
+    k = 0
+    for i, ln in enumerate(lines):
+        total = d.textlength(ln, font=tf)
+        x = w / 2 - total / 2
+        y = cy + i * int(tf.size * 1.25)
+        for ch in ln:
+            cw = d.textlength(ch, font=tf)
+            if ch.strip():
+                c.text((x + cw / 2, y), ch, tf, cols[k % len(cols)], stroke=max(4, int(tf.size * 0.09)),
+                       stroke_fill="#ffffff", shadow=0.35)
+                k += 1
+            x += cw
+    if subtitle:
+        c.text((w // 2, cy + len(lines) * int(tf.size * 1.25) + int(10 * s)), subtitle,
+               font(st["font_body"], int(42 * s)), "#ffffff", stroke=max(3, int(5 * s)), stroke_fill="#ff6f9c",
+               shadow=0.3)
+    return c.save(path)
+
+
+def _t_classic(path, w, h, st, title, subtitle):
     s = _scale(w, h)
     c = Canvas(w, h)
     tf = font(st["font_title"], int(st.get("title_size", 92) * s))

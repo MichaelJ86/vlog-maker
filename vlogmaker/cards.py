@@ -373,7 +373,8 @@ def _burst(clip, t, W, H, st, d, month_mode, wd, idx):
     s = min(W, H) / 1080.0
     im = _frame(clip, t, W, H, wd, idx)
     bg = Image.eval(im, lambda v: int(v * 0.78))
-    db = ImageDraw.Draw(bg, "RGBA")
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    db = ImageDraw.Draw(layer, "RGBA")
     cx, cy = W // 2, int(H * 0.45)
     R = int(math.hypot(W, H))
     for k in range(36):                                                  # comic rays
@@ -382,7 +383,6 @@ def _burst(clip, t, W, H, st, d, month_mode, wd, idx):
         a0, a1 = math.radians(k * 10), math.radians(k * 10 + 10)
         db.polygon([(cx, cy), (cx + R * math.cos(a0), cy + R * math.sin(a0)),
                     (cx + R * math.cos(a1), cy + R * math.sin(a1))], fill=(255, 255, 255, 46))
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     r = int(min(W, H) * 0.40)
     burst = Image.new("RGBA", (2 * r + 20, 2 * r + 20), (0, 0, 0, 0))
     dbu = ImageDraw.Draw(burst)
@@ -417,6 +417,33 @@ def _polaroid(clip, t, W, H, st, d, month_mode, wd, idx):
 _DRAW = {"polaroid": _polaroid, "film": _film, "note": _note, "bigdate": _bigdate, "calendar": _calendar,
          "postcard": _postcard, "minimal": _minimal, "badge": _badge, "burst": _burst,
          "calendar_pop": lambda *a: _calendar(*a, pop=True)}
+
+
+# how each card comes in: (overlay y expression of t, H; sound)
+_ENTER = {
+    "polaroid": ("{H}*0.10*pow(1-clip((t-0.10)/0.55,0,1),3)", "shutter"),
+    "film": ("{H}*0.22*pow(1-clip((t-0.05)/0.7,0,1),3)", "whoosh"),
+    "note": ("-{H}*0.16*pow(1-clip((t-0.05)/0.5,0,1),3)", "pop"),
+    "bigdate": ("{H}*0.025*pow(1-clip((t-0.05)/1.2,0,1),2)", "whoosh"),
+    "calendar": ("-{H}*0.5*pow(1-clip((t-0.05)/0.45,0,1),2)", "pop"),
+    "postcard": ("{H}*0.14*pow(1-clip((t-0.05)/0.6,0,1),3)", "shutter"),
+    "minimal": ("0", None),
+    "badge": ("-{H}*0.30*exp(-6*t)*cos(13*t)", "boing"),
+    "burst": ("-{H}*0.22*exp(-7*t)*cos(15*t)", "boing"),
+    "calendar_pop": ("-{H}*0.45*exp(-6*t)*cos(12*t)", "boing"),
+}
+
+
+# designs whose background is the clip itself, playing (blur radius at 1080p, brightness 0..1).
+# The footage keeps moving under the card and simply carries on into the shot after it.
+LIVE = {"polaroid": (26, 0.72), "film": (26, 0.62), "note": (22, 0.85), "calendar": (26, 0.66),
+        "calendar_pop": (22, 0.8), "postcard": (26, 0.64), "bigdate": (0, 0.6), "minimal": (0, 0.82),
+        "burst": (0, 0.8)}
+
+
+def enter(design, H):
+    y, snd = _ENTER.get(design, _ENTER["polaroid"])
+    return y.replace("{H}", str(H)), snd
 
 
 def make(design, clip, t, W, H, st, d, month_mode, wd, idx):
