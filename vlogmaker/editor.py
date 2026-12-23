@@ -338,6 +338,7 @@ def select_clips(clips, k, rng):
 def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True, date_cards=True,
          include_all=False):
     beat = 60.0 / bpm
+    plan.dropped = []
     segs = []
     used = {c.path: [] for c in clips}
     min_shot = float(st.get("min_shot", 0))      # no shot shorter than this (on the beat)
@@ -415,8 +416,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     intro_len = sum(g.out_len for g in segs)
     body_target = max(4.0, target - intro_len - 0.8) if short else max(10.0, target - intro_len - 7.0)
     # lots of clips (a whole year...)? keep the best ones, spread over the period
-    avg_shot = float(np.mean(st["cut_beats"])) * beat
-    max_clips = max(3, int(body_target / avg_shot * 0.85))
+    max_clips = max(3, int(body_target / max(float(st.get("min_shot", 0)), beat * 2) * 0.95))
     # include_all (automatic length, a normal number of clips): every clip the user added is used
     pool = select_clips(clips, max_clips, rng) if len(clips) > max_clips and not include_all else clips
     weights = np.array([c.duration ** 0.6 for c in pool])
@@ -478,13 +478,31 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         used[c.path].append((s0, s0 + L))
         body.append(g)
         missing -= L
+    # every clip in the pool gets a body shot, even a short or shaky one (it was filmed for a reason)
+    have = {g.clip.path for g in body}
+    for c in pool:
+        if c.path in have or c.duration < 0.8:
+            continue
+        L = min(shot_len(4), max(1.0, c.duration - 0.2))
+        w = _pick_windows(c, L, 1, used[c.path], min_score=-99) or _pick_windows(c, L, 1, [], min_score=-99)
+        s0 = w[0][0] if w else max(0.0, (c.duration - L) / 2)
+        g = Seg(c, s0, L, "body")
+        g.orig_volume = st["orig_volume"]
+        g.zoom = st["push_in"] * (1 if len(body) % 2 == 0 else -1)
+        used[c.path].append((s0, s0 + L))
+        body.append(g)
+        have.add(c.path)
+    plan.dropped = [(c.name, "길이에 맞추려고 좋은 장면 위주로 고르면서 빠짐") for c in clips if c not in pool] + \
+                   [(c.name, "너무 짧음 (1초 미만)") for c in pool if c.path not in have]
     if target <= 25:      # short reels: stay close to the length asked for
         while len(body) > 2 and sum(g.out_len for g in body) > body_target + 0.6:
             cnt = {}
             for g in body:
                 cnt[g.clip.path] = cnt.get(g.clip.path, 0) + 1
             multi = [g for g in body if cnt[g.clip.path] > 1]
-            body.remove(max(multi or body, key=lambda g: g.out_len))
+            if not multi:      # never drop a clip's only shot just to hit the length
+                break
+            body.remove(max(multi, key=lambda g: g.out_len))
     body.sort(key=lambda g: (g.clip.time, g.clip.name, g.start))
 
     # chapters (a new day, or a new month for long periods) and captions
@@ -1442,6 +1460,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         raise ValueError("영상 파일을 찾지 못했어요.")
     _log(progress, 0.01, f"영상 {len(files)}개 확인 중")
     clips = []
+    unreadable = []
     for i, f in enumerate(files):
         if i % 20 == 0:
             _chk()
@@ -1451,6 +1470,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             clips.append(ffm.probe(f))
         except Exception as e:  # skip unreadable files, keep going
             _log(progress, 0.01, f"건너뜀: {os.path.basename(f)} ({e})")
+            unreadable.append((os.path.basename(f), "읽을 수 없는 파일"))
     clips.sort(key=lambda c: (c.time, c.name))
     for c in clips:      # effects the user picked per clip ({file name or path: preset key})
         c.effect = (effects or {}).get(c.path) or (effects or {}).get(c.name)
@@ -1496,6 +1516,9 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         aspect = st["aspect"]
     W, H = _choose_canvas(clips, aspect)
     total = sum(c.duration for c in clips)
+    everything = str(length).lower() in ("all", "전부")      # '전부': every clip goes in, whatever the count
+    if everything:
+        length = None
     if length:
         target = float(length)
     else:
@@ -1503,7 +1526,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         target = np.clip(total * st["target_ratio"], st["min_length"], max_len)
     target = float(min(target, total * 0.9 + 12))
     # automatic length with a normal number of clips: make it long enough for every clip
-    include_all = not length and len(clips) <= 40
+    include_all = everything or (not length and len(clips) <= 40)
     if include_all:
         per = max(float(st.get("min_shot", 4.0)), 4.0) + 0.6
         target = max(target, min(len(clips) * per + (8 if target <= 25 else 14), total * 0.9 + 12))
@@ -1768,6 +1791,9 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,
                     seed=seed, music=mlabel, bpm=round(bpm, 1), size=f"{W}x{H}",
                     length_sec=round(total_len, 1), source_clips=len(clips),
+                    used_clips=len({g.clip.path for g in segs if g.kind == "body"} |
+                                   {g.clip2.path for g in segs if g.kind == "body" and g.clip2}),
+                    dropped=unreadable + list(getattr(plan, "dropped", [])),
                     source_sec=round(total, 1), render_sec=round(time.time() - t_start, 1),
                     segments=[g.to_dict() for g in segs])
         with open(os.path.splitext(out_path)[0] + "_편집정보.json", "w", encoding="utf-8") as f:

@@ -467,7 +467,7 @@ class Main(QMainWindow):
                            ("가로 16:9 (유튜브)", "16:9"), ("정사각 1:1", "1:1")):
             self.aspect.addItem(label, val)
         self.length = QComboBox()
-        for label, val in (("자동", None), ("10초", 10), ("15초", 15), ("20초", 20), ("30초", 30), ("1분", 60), ("1분 30초", 90), ("2분", 120),
+        for label, val in (("자동", None), ("전부 (올린 영상 다 넣기)", "all"), ("10초", 10), ("15초", 15), ("20초", 20), ("30초", 30), ("1분", 60), ("1분 30초", 90), ("2분", 120),
                            ("3분", 180), ("5분", 300)):
             self.length.addItem(label, val)
         f4.addRow("화면 비율", self.aspect)
@@ -1032,7 +1032,14 @@ class Main(QMainWindow):
         self.again_btn.setEnabled(True)
         self.bar.setValue(1000)
         m, s = divmod(int(info["render_sec"]), 60)
-        self.status.setText(f"완성! {info['length_sec']}초 · 음악: {info['music']} · 편집 번호 {info['seed']}"
+        drop = info.get("dropped") or []
+        used = info.get("used_clips")
+        usage = (f"영상 {used}/{info['source_clips'] + len([d for d in drop if d[1] == '읽을 수 없는 파일'])}개 사용"
+                 if used is not None else "")
+        if drop:
+            names = ", ".join(f"{n} ({r})" for n, r in drop[:6]) + (f" 외 {len(drop) - 6}개" if len(drop) > 6 else "")
+            usage += f" · 빠진 영상: {names}"
+        self.status.setText(f"완성! {info['length_sec']}초 · {usage} · 음악: {info['music']} · 편집 번호 {info['seed']}"
                             f" · 걸린 시간 {m}분 {s}초"
                             + (f" · {info['subs_note']}" if info.get("subs_note") else "")
                             + f"\n{info['output']}")
