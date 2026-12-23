@@ -1042,6 +1042,7 @@ class Main(QMainWindow):
         self.status.setText(f"완성! {info['length_sec']}초 · {usage} · 음악: {info['music']} · 편집 번호 {info['seed']}"
                             f" · 걸린 시간 {m}분 {s}초"
                             + (f" · {info['subs_note']}" if info.get("subs_note") else "")
+                            + (f"\n{info['quality']['summary']}" if (info.get("quality") or {}).get("summary") else "")
                             + f"\n{info['output']}")
         self.open_result()
         if str(info.get("subs_note") or "").startswith("자동 자막 실패"):

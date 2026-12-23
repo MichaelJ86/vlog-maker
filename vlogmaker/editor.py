@@ -72,7 +72,7 @@ class Seg:
                     trans=list(self.trans) if self.trans else None,
                     clip2=self.clip2.name if self.clip2 else None,
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
-                    design=getattr(self, "card_design", None))
+                    design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -214,7 +214,7 @@ def _add_slowmo(body, beat):
         g.orig_volume = 0.0
 
 
-def _make_splits(body, rng, beat):
+def _make_splits(body, rng, beat, gap=4):
     """Two short clips filmed back-to-back at the same place -> one split-screen shot."""
     out, last_split, i = [], -9, 0
     while i < len(body):
@@ -224,7 +224,7 @@ def _make_splits(body, rng, beat):
               and a.clip is not b.clip and not b.chapter
               and not b.caption and a.clip.time.date() == b.clip.time.date()
               and abs((b.clip.time - a.clip.time).total_seconds()) < 30 * 60
-              and a.clip.duration < 60 and b.clip.duration < 60 and len(out) - last_split >= 4
+              and a.clip.duration < 60 and b.clip.duration < 60 and len(out) - last_split >= gap
               and rng.random() < 0.8)
         if ok:
             L = min(max(a.out_len, b.out_len), b.clip.duration - b.start - 0.15,
@@ -250,6 +250,7 @@ def _make_splits(body, rng, beat):
                     cont.orig_volume = b.orig_volume
                     cont.zoom = 0.0
                     cont.trans = ("dissolve", 0.3)
+                    cont.soft_ok = True          # coming out of a split screen
                     out.append(cont)
                 last_split = len(out)
                 i += 2
@@ -535,8 +536,11 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             # pro editors cut between clips; the next clip's sound comes in a moment early (J-cut)
             # so the cut never jolts. A dissolve is kept for time passing (and jumps inside a clip).
             jcut = st.get("jcut_gap_min")
-            if new_clip and jcut is not None and gap < float(jcut) * 60:
+            if jcut is not None and ((new_clip and gap < float(jcut) * 60)
+                                     or (k and not new_clip and st.get("jcut_same_clip"))):
                 g.trans = ("jcut", float(st.get("jcut_len", 0.3)))
+            elif new_clip and jcut is not None:
+                g.soft_ok = True                 # time has passed: a dissolve says so
             if tlist and new_clip:
                 every = int(st.get("transition_every", 1))
                 fancy_since = k - last_fancy
@@ -551,17 +555,33 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             b.zoom = a.zoom
     if use_slowmo and st.get("slowmo"):
         _add_slowmo(body, beat)
-    body = _make_splits(body, rng, beat)
+    body = _make_splits(body, rng, beat, int(st.get("split_gap", 4)))
     _add_punches(body, st.get("punch_gap", 3), tuple(st.get("punch_sounds", ["laugh", "cheer"])))
     if time_chips:
         _add_time_chips(body, month_mode)
     # a polaroid "photo" freezes the first moment of every new day / month
     out_body = []
     from . import cards as _cards
-    card_designs = _cards.plan(sum(1 for g in body if g.chapter), st, rng)
+    n_ch = sum(1 for g in body if g.chapter)
+    card_designs = _cards.plan(n_ch, st, rng)
+    cmax = int(st.get("card_max", 99))
+    if target < 75:          # a short video has room for one card at most
+        cmax = min(cmax, 1)
+    # pro vlogs use few full-screen cards: the first day, then evenly spaced; the rest a small label
+    keep_cards = ({int(round(j * (n_ch - 1) / max(1, cmax - 1))) for j in range(cmax)} if n_ch > cmax
+                  else set(range(n_ch)))
+    ch_i = -1
     for g in body:
+        if g.chapter:
+            ch_i += 1
+            if ch_i not in keep_cards and date_cards and not short:
+                d0 = g.clip.time.date()
+                g.chip = f"{d0.month}월" if month_mode else f"{d0.month}월 {d0.day}일 ({WEEK_KO[d0.weekday()]})"
+                g.chapter = False
+                out_body.append(g)
+                continue
         if g.chapter and date_cards and not short:
-            card = Seg(g.clip, g.start, max(2.2, 4 * beat), "card")
+            card = Seg(g.clip, g.start, 1.8 if target < 75 else max(2.2, 4 * beat), "card")
             card.layout = "card"
             card.card_text = (_month_texts if month_mode else _date_texts)(g.clip.time.date())
             card.card_design = card_designs.pop(0) if card_designs else "polaroid"
@@ -1803,21 +1823,28 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                   f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=6:attack=60:release=900:knee=4:makeup=1[md];"
                   "[orig][md]amix=inputs=2:normalize=0:duration=first,"
                   "acompressor=threshold=0.18:ratio=2:attack=25:release=300:makeup=1,"
-                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,alimiter=limit=0.8:level=false:attack=3:release=60[a]")
+                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,alimiter=limit=0.72:level=false:attack=3:release=60[a]")
             ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
         else:
-            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,alimiter=limit=0.8:level=false",
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,alimiter=limit=0.72:level=false",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
 
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,
                     seed=seed, music=mlabel, bpm=round(bpm, 1), size=f"{W}x{H}",
                     length_sec=round(total_len, 1), source_clips=len(clips),
+                    length_mode="all" if everything else ("auto" if not length else "fixed"),
                     used_clips=len({g.clip.path for g in segs if g.kind == "body"} |
                                    {g.clip2.path for g in segs if g.kind == "body" and g.clip2}),
                     dropped=unreadable + list(getattr(plan, "dropped", [])),
                     source_sec=round(total, 1), render_sec=round(time.time() - t_start, 1),
                     segments=[g.to_dict() for g in segs])
+        try:      # self-check against the reference numbers (instant, from the edit info only)
+            from . import qc
+            rules = qc.check_plan(info, st)
+            info["quality"] = dict(score=qc.score(rules), summary=qc.summary(rules), rules=rules)
+        except Exception as e:
+            info["quality"] = dict(error=str(e))
         with open(os.path.splitext(out_path)[0] + "_편집정보.json", "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
         _log(progress, 1.0, "완성!")

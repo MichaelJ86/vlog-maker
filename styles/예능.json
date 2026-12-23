@@ -96,6 +96,8 @@
   "caption_bottom": 0.12,
   "caption_shadow": 0.6,
   "caption_shadow_blur": 10,
+  "jcut_same_clip": true,
+  "card_max": 2,
   "caption_color": "#ffe14d",
   "accent": "#ff4d6d",
   "caption_outline": true,
