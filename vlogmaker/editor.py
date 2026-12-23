@@ -296,6 +296,58 @@ def _add_time_chips(body, month_mode):
             last = tm
 
 
+def _place_order(clips):
+    """Story order: by filming time, but clips of the same day filmed in the same place
+    (within 3 hours) are kept together, in the order each place was first filmed.
+    Same place = phone location within 300 m, or (no location) the picture looks alike
+    (CLIP similarity >= 0.83). When unsure nothing moves: plain time order stays."""
+    from . import scene as _scene
+    from . import places as _pl
+    clips.sort(key=lambda c: (c.time, c.name))
+    seq = 0
+    days = {}
+    for c in clips:
+        days.setdefault(c.time.date(), []).append(c)
+    order = []
+    for d in sorted(days):
+        cs = days[d]
+        par = list(range(len(cs)))
+
+        def find(i):
+            while par[i] != i:
+                par[i] = par[par[i]]
+                i = par[i]
+            return i
+        emb = [None] * len(cs)
+        for i, c in enumerate(cs):
+            try:
+                emb[i] = _scene.embed(c) if len(cs) > 1 else None
+            except Exception:
+                emb[i] = None
+        for i in range(len(cs)):
+            for j in range(i + 1, len(cs)):
+                if abs((cs[j].time - cs[i].time).total_seconds()) > 3 * 3600:
+                    continue
+                gi, gj = getattr(cs[i], "geo", None), getattr(cs[j], "geo", None)
+                if gi and gj:
+                    same = _pl.km(gi, gj) <= 0.3
+                elif emb[i] is not None and emb[j] is not None:
+                    same = float(emb[i] @ emb[j]) >= 0.83
+                else:
+                    same = False
+                if same:
+                    par[find(j)] = find(i)
+        groups = {}
+        for i, c in enumerate(cs):
+            groups.setdefault(find(i), []).append(c)
+        for g in sorted(groups.values(), key=lambda g: g[0].time):
+            order += g
+    for c in order:
+        c.seq = seq
+        seq += 1
+    clips[:] = order
+
+
 def chapter_unit(clips):
     span = (clips[-1].time - clips[0].time).days
     return "month" if span > 45 else "day"
@@ -334,7 +386,7 @@ def select_clips(clips, k, rng):
     out = []
     for n in names:
         out += groups[n][: alloc[n]]
-    out.sort(key=lambda c: (c.time, c.name))
+    out.sort(key=lambda c: (getattr(c, "seq", 0), c.time, c.name))
     return out
 
 
@@ -506,7 +558,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             if not multi:      # never drop a clip's only shot just to hit the length
                 break
             body.remove(max(multi, key=lambda g: g.out_len))
-    body.sort(key=lambda g: (g.clip.time, g.clip.name, g.start))
+    body.sort(key=lambda g: (getattr(g.clip, "seq", 0), g.clip.time, g.clip.name, g.start))
 
     # chapters (a new day, or a new month for long periods) and captions
     month_mode = chapter_unit(clips) == "month"
@@ -1549,6 +1601,11 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         list(ex.map(_an, clips))
     _chk()
     analyze.score_all(clips)
+    if st.get("group_places", True):
+        try:
+            _place_order(clips)
+        except Exception:
+            pass
 
     if aspect in (None, "auto") and st.get("aspect"):
         aspect = st["aspect"]
@@ -1601,6 +1658,21 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         a.handle = b.trans[1]
     _no_freeze(segs)
     total_len = sum(g.out_len for g in segs)
+    if st.get("place_labels", True):
+        try:      # '강릉' when the place changes (from the phone's saved location, looked up on this PC)
+            from . import places
+            plabel = places.place_labels(clips)
+            last_place = None
+            for g in segs:
+                if g.kind != "body":
+                    continue
+                pl = plabel.get(g.clip.path)
+                if pl and pl != last_place:
+                    g.place = pl
+                    g.chip = f"{g.chip}, {pl}" if g.chip else pl
+                last_place = pl
+        except Exception:
+            pass
 
     wd = tempfile.mkdtemp(prefix="vlog_")
     try:
@@ -1737,6 +1809,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                        else "저녁" if tm.hour < 21 else "밤")
                 hl = _hol(tm.date())
                 label = f"{tm.month}월 {tm.day}일 " + (f"{hl} " if hl else "") + tod
+                if getattr(g, "place", None):
+                    label += f", {g.place}"
                 p = text.situation(os.path.join(wd, f"chip_{i}.png"), W, H, st, label)
                 g.overlays.append((p, 0.2, min(g.out_len - 0.1, 3.6), True))
             elif g.chip:

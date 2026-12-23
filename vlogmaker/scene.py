@@ -241,3 +241,29 @@ def label(clip, s=None, e=None, min_p=0.28, lead=1.8):
     if pr[k] >= min_p or (pr[k] >= 0.2 and pr[k] >= lead * second):
         return k
     return None
+
+
+def embed(clip):
+    """A unit vector for what the place looks like (mean CLIP image embedding of 3 frames),
+    cached. Used to tell whether two clips were filmed in the same place. None if unavailable."""
+    if not available():
+        return None
+    key = f"{orient._key(clip.path)}|{getattr(clip, 'fix_rot', 0)}|emb1"
+    with _lock:
+        v = _load().get(key)
+    if v is None:
+        frames = orient._frames(clip, 3, size=320)
+        if len(frames) == 0:
+            return None
+        k = {90: -1, 270: 1, 180: 2}.get(getattr(clip, "fix_rot", 0), 0)
+        x = np.stack([_prep(np.ascontiguousarray(np.rot90(f, k))) for f in frames]).astype(np.float32)
+        with _run_lock:
+            run = _session()
+            e = np.concatenate([run(x[i:i + 1]) for i in range(len(x))])
+        e = e / np.linalg.norm(e, axis=1, keepdims=True)
+        m = e.mean(0)
+        v = (m / (np.linalg.norm(m) + 1e-9)).round(4).tolist()
+        with _lock:
+            _load()[key] = v
+            _save()
+    return np.array(v, np.float32)

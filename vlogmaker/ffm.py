@@ -91,6 +91,7 @@ class Clip:
         self.faces = None     # from orient.py: [avg faces, biggest face]
         self.fix_rot = 0      # extra clockwise turn for footage filmed sideways (see orient.py)
         self.has_audio = False
+        self.geo = None       # (lat, lon) the phone saved, if any (see places.py)
         self.time = None  # local datetime
         # analysis results
         self.t = None
@@ -131,6 +132,11 @@ def probe(path):
     if c.rotation in (90, 270):  # ffmpeg auto-rotates on decode
         c.width, c.height = c.height, c.width
     c.has_audio = bool(re.search(r"Stream #.*?Audio:", info))
+    gm = re.search(r"(?:location(?:-\w+)?|ISO6709)\s*:\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)", info)
+    if gm:
+        lat, lon = float(gm.group(1)), float(gm.group(2))
+        if abs(lat) > 0.01 or abs(lon) > 0.01:
+            c.geo = (lat, lon)
     # capture time: file name (phone local time) > creation_time tag > mtime
     fm2 = _FNAME_TIME.search(c.name)
     if fm2:
