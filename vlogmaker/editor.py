@@ -520,7 +520,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             g.caption = captions.get(g.clip.name)
     tlist = st.get("transitions")
     leak_gap = float(st.get("leak_gap_min", 0))     # a light leak when hours pass within a day
-    last_leak = -9
+    last_leak = last_fancy = -9
     for k, g in enumerate(body):
         if (leak_gap and k and g.trans[0] == "dissolve" and body[k - 1].clip is not g.clip and k - last_leak >= 3
                 and body[k - 1].clip.time.date() == g.clip.time.date()
@@ -530,10 +530,21 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             continue
         if g.trans[0] == "dissolve":
             g.trans = ("dissolve", float(st.get("dissolve", 0.35)))
-            if tlist and k and body[k - 1].clip is not g.clip:
-                kind = str(rng.choice(tlist))
-                if kind != "fade":
-                    g.trans = (kind, 0.32)
+            new_clip = k and body[k - 1].clip is not g.clip
+            gap = (g.clip.time - body[k - 1].clip.time).total_seconds() if new_clip else 0
+            # pro editors cut between clips; the next clip's sound comes in a moment early (J-cut)
+            # so the cut never jolts. A dissolve is kept for time passing (and jumps inside a clip).
+            jcut = st.get("jcut_gap_min")
+            if new_clip and jcut is not None and gap < float(jcut) * 60:
+                g.trans = ("jcut", float(st.get("jcut_len", 0.3)))
+            if tlist and new_clip:
+                every = int(st.get("transition_every", 1))
+                fancy_since = k - last_fancy
+                if fancy_since >= every:
+                    kind = str(rng.choice(tlist))
+                    if kind != "fade":
+                        g.trans = (kind, 0.32)
+                        last_fancy = k
     # zoom: keep one direction through consecutive shots of the same clip
     for a, b in zip(body, body[1:]):
         if a.clip is b.clip and a.zoom:
@@ -1236,7 +1247,7 @@ def _count_inputs(args):
 
 
 XF = {"cut": "fade", "dissolve": "fade", "fadewhite": "fadewhite", "fadeblack": "fadeblack", "flash": "fadewhite",
-      "leak": "fade", "whip": "slideleft", "whipr": "slideright"}
+      "leak": "fade", "whip": "slideleft", "whipr": "slideright", "jcut": "fade"}
 
 
 def _leak_png(path, W, H, seed=0):
@@ -1323,6 +1334,11 @@ def _join(files, lens, trans, out, workers=2, check=None, size=None):
                        f"fade=t=in:st=0:d={d_ * 0.45:.4f},fade=t=out:st={d_ * 0.55:.4f}:d={d_ * 0.45:.4f},"
                        f"format=gbrp,trim=end_frame={k},setpts=PTS-STARTPTS[lk];"
                        f"[xv][lk]blend=all_mode=screen:shortest=1,format=yuv420p[v];"
+                       f"[aa][ab]acrossfade=d={d_:.6f}:c1=qsin:c2=qsin[a]")
+            elif k >= 2 and kind == "jcut":
+                # J-cut: the picture cuts cleanly at the end, the next shot's sound fades in under it
+                d_ = k / F
+                fc += (f"[va]null[v];[vb]nullsink;"
                        f"[aa][ab]acrossfade=d={d_:.6f}:c1=qsin:c2=qsin[a]")
             elif k >= 2 and kind in ("whip", "whipr") and size:
                 # quick slide with a horizontal motion blur in the middle (a camera whip)
@@ -1645,7 +1661,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     nxt = segs[i + 1] if i + 1 < len(segs) else None
                     if (st.get("caption_carry") and nxt is not None and g.out_len < 2.8 and nxt.kind == "body"
                             and nxt.layout == "single" and not nxt.caption and not nxt.chapter
-                            and nxt.clip.time.date() == g.clip.time.date() and nxt.trans[0] == "dissolve"):
+                            and nxt.clip.time.date() == g.clip.time.date() and nxt.trans[0] in ("dissolve", "jcut")):
                         # like the reference vlogs: the caption stays on across the cut
                         g.overlays.append((p, 0.25, g.out_len + g.handle, "in"))
                         nxt.overlays.append((p, 0.0, max(0.6, min(nxt.out_len - 0.2, 3.8 - g.out_len)), "out"))
@@ -1777,15 +1793,21 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         mv = st["music_volume"]
         lufs = float(st.get("loudness", -14))
         if bgm:
-            fc = ("[0:a]aresample=48000,asplit=2[orig][sc];"
-                  f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={mv}[m];"
-                  f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=8:attack=40:release=700:makeup=1[md];"
+            # how a mixing engineer would do it: phone wind rumble cut, the music ducks only for
+            # the voice band (not for bumps or wind), leaves a little room where voices sit, and
+            # a gentle glue compressor before loudness normalising
+            fc = ("[0:a]aresample=48000,highpass=f=70,asplit=2[orig][sc0];"
+                  "[sc0]highpass=f=180,lowpass=f=3800[sc];"
+                  f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume={mv},"
+                  "equalizer=f=2600:t=o:w=1.4:g=-2.5[m];"
+                  f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=6:attack=60:release=900:knee=4:makeup=1[md];"
                   "[orig][md]amix=inputs=2:normalize=0:duration=first,"
-                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11[a]")
+                  "acompressor=threshold=0.18:ratio=2:attack=25:release=300:makeup=1,"
+                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,alimiter=limit=0.8:level=false:attack=3:release=60[a]")
             ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
         else:
-            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"loudnorm=I={lufs}:TP=-1.5",
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,alimiter=limit=0.8:level=false",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
 
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,

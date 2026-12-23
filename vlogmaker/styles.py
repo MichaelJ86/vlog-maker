@@ -43,4 +43,10 @@ def load(name):
             st.update({k: v for k, v in json.load(f).items() if not k.startswith("_")})
     else:
         raise FileNotFoundError(f"스타일을 찾을 수 없어요: {name} (있는 스타일: {', '.join(list_styles())})")
+    if st.get("lut"):      # a film-like colour look (vlogmaker/look.py) replaces the simple grade
+        try:
+            from . import look
+            st["grade"] = look.filter_for(st["lut"]) + (("," + st["grade_extra"]) if st.get("grade_extra") else "")
+        except Exception:
+            pass
     return st

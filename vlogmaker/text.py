@@ -42,6 +42,7 @@ class Canvas:
         self.w, self.h = w, h
         self.img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         self.shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        self.blur = None       # shadow softness in px (None = default)
 
     def text(self, xy, s, fnt, fill, anchor="mm", shadow=0.55, stroke=0, stroke_fill="#000000",
              spacing=0):
@@ -58,7 +59,7 @@ class Canvas:
         ImageDraw.Draw(self.img).line(xy, fill=_rgba(fill), width=width)
 
     def save(self, path):
-        sh = self.shadow.filter(ImageFilter.GaussianBlur(max(3, self.w // 240)))
+        sh = self.shadow.filter(ImageFilter.GaussianBlur(self.blur or max(3, self.w // 240)))
         out = Image.alpha_composite(sh, self.img)
         out.save(path)
         return path
@@ -479,7 +480,10 @@ def caption(path, w, h, st, text):
     s = _scale(w, h)
     c = Canvas(w, h)
     base = font(st["font_caption"], int(st.get("caption_size", 54) * s))
-    big = font(st["font_caption"], int(st.get("caption_size", 54) * s * 1.3))
+    big = font(st.get("font_caption_em") or st["font_caption"],
+               int(st.get("caption_size", 54) * s * float(st.get("caption_em_scale", 1.3))))
+    if st.get("caption_shadow_blur"):
+        c.blur = max(2, int(st["caption_shadow_blur"] * s))
     max_w = int(w * 0.84)
     # split into (text, emphasised) runs, then wrap by characters
     runs = []
@@ -523,16 +527,17 @@ def caption(path, w, h, st, text):
         rect = [w / 2 - widest / 2 - pad_x, top, w / 2 + widest / 2 + pad_x, bot]
         ImageDraw.Draw(c.shadow).rounded_rectangle([rect[0] + 4 * s, rect[1] + 8 * s, rect[2] + 4 * s, rect[3] + 8 * s],
                                                    radius=int(30 * s), fill=(0, 0, 0, 70))
-        ImageDraw.Draw(c.img).rounded_rectangle(rect, radius=int(30 * s), fill=_rgba(box, 240),
-                                                outline=_rgba(st.get("caption_box_line", box)),
-                                                width=max(2, int(5 * s)))
+        ImageDraw.Draw(c.img).rounded_rectangle(rect, radius=int(st.get("caption_box_radius", 30) * s),
+                                                fill=_rgba(box, int(st.get("caption_box_alpha", 240))),
+                                                outline=_rgba(st["caption_box_line"]) if st.get("caption_box_line") else None,
+                                                width=max(2, int(5 * s)) if st.get("caption_box_line") else 0)
     for i, ln in enumerate(lines):
         total = sum(d.textlength(p, font=big if e else base) for p, e in ln)
         x = (w - total) / 2
         for p, e in ln:
             f = big if e else base
-            c.text((x, y0 + i * lh), p, f, st["accent"] if e else st["caption_color"],
-                   anchor="ls", shadow=0 if box else 0.75,
+            c.text((x, y0 + i * lh), p, f, st.get("caption_accent") or st["accent"] if e else st["caption_color"],
+                   anchor="ls", shadow=0 if box else float(st.get("caption_shadow", 0.75)),
                    stroke=max(1, int(st.get("caption_stroke", 2) * s)) if st.get("caption_outline") else 0,
                    stroke_fill=st.get("caption_stroke_color", "#000000"))
             x += d.textlength(p, font=f)

@@ -3,6 +3,8 @@
   "name": "예능",
   "description": "우리집 예능 (1~3분). 쨍한 색감, 굵은 노란 자막과 빨간 강조, 왼쪽 위 상황 자막(날짜·시간), 웃음·놀람 순간 줌과 효과음, 휙 넘김 전환, 예능 띠·슬레이트 날짜 카드",
   "aspect": "auto",
+  "_색감표": "필름 느낌 색보정표(LUT): soft_film(부드럽고 따뜻하게), clean_bright(깨끗하고 밝게), punchy(쨍하게). 비우면 아래 grade 를 써요",
+  "lut": "punchy",
   "grade": "eq=contrast=1.08:saturation=1.2:gamma=1.03:brightness=0.01,colorbalance=rs=0.015:bs=-0.01,curves=all='0/0.02 0.5/0.52 1/0.99'",
   "grain": 0,
   "vignette": false,
@@ -34,6 +36,9 @@
   "teaser_orig_volume": 0.7,
   "_전환": "거의 컷처럼 짧게, 가끔 휙 넘김·번쩍. transitions 목록에서 골라 써요",
   "dissolve": 0.12,
+  "jcut_gap_min": 60,
+  "jcut_len": 0.2,
+  "transition_every": 3,
   "transitions": [
     "fade",
     "whip",
@@ -41,7 +46,7 @@
     "flash",
     "whipr",
     "fade",
-    "zoomin"
+    "whip"
   ],
   "day_fade": [
     "flash",
@@ -89,6 +94,8 @@
   "font_sticker": "Jua-Regular.ttf",
   "caption_size": 62,
   "caption_bottom": 0.12,
+  "caption_shadow": 0.6,
+  "caption_shadow_blur": 10,
   "caption_color": "#ffe14d",
   "accent": "#ff4d6d",
   "caption_outline": true,
