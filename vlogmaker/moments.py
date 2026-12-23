@@ -268,6 +268,9 @@ def scene_of(g, holiday_name=None):
         lab = scene.label(g.clip, g.start, g.start + g.src_len)
     except Exception:
         return None
+    # stickers and effects follow this too: only a scene the picture clearly shows
+    if lab not in ("cake", "birthday") and _strict_scene(g)[0] != lab:
+        return None
     if lab == "birthday" and holiday_name in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
         lab = "cake"
     return lab
@@ -294,6 +297,21 @@ VAR_MOOD = {
     "action": ["*전력질주* 시작", "(에너지 *폭발*)", "멈출 생각 *1도 없음*"],
     "closeup": ["*클로즈업* 들어갑니다", "(이 표정 *무엇*?)"],
     "crowd": ["*전원 집합*", "(오늘의 *출연진*)"],
+}
+# 예능 상황 자막: what is clearly going on (only for scenes the picture clearly shows)
+VAR_SITU = {
+    "claw_machine": "인형뽑기 미션", "air_hockey": "에어하키 대결", "arcade": "오락실 입성",
+    "arcade_basketball": "농구 슛 대결", "racing_game": "레이싱 대결", "bowling": "볼링 대결",
+    "birthday": "생일 파티 현장", "cake": "케이크 타임", "gifts": "선물 개봉식", "christmas": "크리스마스 현장",
+    "meal": "식사 시간", "restaurant": "맛집 탐방", "bbq": "고기 파티", "pizza": "피자 파티",
+    "noodles": "면치기 타임", "ice_cream": "아이스크림 타임", "dessert": "디저트 타임", "cooking": "요리 대결",
+    "playground": "놀이터 접수", "slide": "미끄럼틀 레이스", "swing": "그네 타기", "trampoline": "점프 대결",
+    "kids_cafe": "키즈카페 접수", "pool": "물놀이 현장", "beach": "바닷가 도착", "snow": "눈밭 현장",
+    "sledding": "눈썰매 레이스", "ski": "스키장 도착", "zoo": "동물원 탐방", "aquarium": "아쿠아리움 탐방",
+    "amusement": "놀이공원 입성", "camping": "캠핑장 도착", "hiking": "등산 미션", "bike": "자전거 레이스",
+    "soccer": "축구 한판", "taekwondo": "태권도 시범", "performance": "무대 공개", "dance": "댄스 타임",
+    "toy_store": "장난감 가게 습격", "shopping": "쇼핑 미션", "airplane": "비행기 탑승", "train": "기차 탑승",
+    "hotel": "호텔 체크인", "bath": "목욕 시간", "sleeping": "취침 시간",
 }
 VAR_TIME = {
     "dawn": ["*새벽* 촬영 시작"],
@@ -358,7 +376,7 @@ def _strict_scene(g):
         return None, 0.0
     k, p = ks[0], pr[ks[0]]
     p2 = pr[ks[1]] if len(ks) > 1 else 0.0
-    if p >= 0.42 or (p >= 0.3 and p >= 2.2 * p2):
+    if p >= 0.55 or (p >= 0.4 and p >= 3.0 * p2):
         return k, p
     return None, p
 
@@ -504,66 +522,55 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
                 seen_first = True
             if line:
                 g.caption = line
+                g.caption_src = "mom"
                 g.auto_caption = True
                 last_t = t0
                 out += 1
             continue
-        if new_day:
-            hol = holiday(d)
-            theme = day_theme.get(d)
-            if hol and hol in HOLIDAY:
-                line = pick(HOLIDAY[hol])
-            elif theme and not (theme == "birthday" and hol):
-                line = pick(SCENE_DAY[theme])
-            elif getattr(g, "scene", None) in SCENE and _strict_scene(g)[0] == g.scene:   # clearly shows something
-                line = pick(SCENE[g.scene])
-            elif d.weekday() >= 5 and rng.random() < 0.5:
-                line = pick(WEEKEND)
-            elif d.weekday() in WEEKDAY and rng.random() < 0.4:
-                line = pick(WEEKDAY[d.weekday()])
-            if not line:
-                line = pick(time_bank[_tod(c.time.hour)] +
-                            ([] if tone in ("son", "variety") else SEASON[_season(c.time.month)]))
-        elif t0 - last_t >= every * 0.8:
-            said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
-                            if x[1] > g.start and x[0] < g.start + g.src_len)
+        # same judgement as 엄마취향 (said > clearly seen > the day > laugh / run really heard),
+        # only the voice differs. Never a line from the clock alone, never a guess.
+        src = None
+        hol = holiday(d)
+        theme = day_theme.get(d)
+        said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
+                        if x[1] > g.start and x[0] < g.start + g.src_len)
+        if new_day or t0 - last_t >= every * 0.8:
             for words, lines in WORDS:
                 if said and any(w in said for w in words):
                     line = pick(lines)
                     if line:
+                        src = "said"
                         break
             sc = getattr(g, "scene", None)
-            sure, _p = _strict_scene(g)          # a scene caption names things: only when clearly seen
-            if not line and sc in SCENE and sure == sc and (sc in NO_LAUGH or rng.random() < 0.85):
-                line = pick(SCENE[sc])
-            if not line:
-                # a mood line only with evidence: laughter really heard, running seen / heard,
-                # several faces, a close face. 아들자랑 says nothing otherwise (no filler).
+            sure, p_ = _strict_scene(g)          # a scene caption names things: only when clearly seen
+            g.caption_p = round(float(p_), 3)
+            if not line and sure in SCENE and (sure in NO_LAUGH or rng.random() < 0.9):
+                line = pick(SCENE[sure])
+                src = "scene" if line else None
+            if not line and new_day:
+                if hol and hol in HOLIDAY:
+                    line = pick(HOLIDAY[hol])
+                    src = "holiday" if line else None
+                elif theme and not (theme == "birthday" and hol):
+                    line = pick(SCENE_DAY[theme])
+                    src = "day" if line else None
+            if not line and getattr(g, "punch", None) is None:
                 from . import sound
                 s_, e_ = g.start, g.start + g.src_len
                 mot = _window(c, "motion", s_, e_, step)
-                faces = c.faces or [0, 0]
-                night = c.time.hour >= 20 or c.time.hour < 5
-                active = sc in _ACTIVE_SCENES or sound.heard(c, "run", s_, e_)
-                if sound.heard(c, "laugh", s_, e_) and sc not in NO_LAUGH and getattr(g, "punch", None) is None:
+                kind = None
+                if sound.heard(c, "laugh", s_, e_) and sc not in NO_LAUGH:
                     kind = "laugh"
-                elif active and mot is not None and len(mot) and float(np.mean(mot)) > 9:
+                elif sound.heard(c, "run", s_, e_) and mot is not None and len(mot) and float(np.mean(mot)) > 9:
                     kind = "action"
-                elif faces[0] >= 2.5:
-                    kind = "crowd"
-                elif faces[1] >= 0.22:
-                    kind = "closeup"
-                elif tone not in ("son", "variety") and sc not in SCENE:     # a known scene never gets a vague line
-                    kind = "night_calm" if night else "calm"
-                else:
+                if kind and kind_used.get(kind, 0) >= 2:
                     kind = None
-                if tone in ("son", "variety") and getattr(g, "punch", None) is not None:
-                    kind = None        # the reaction (ㅋㅋㅋ / 앗!) says it already
-                if kind and kind_used.get(kind, 0) >= (2 if kind in ("calm", "laugh") else 1):
-                    kind = None        # the same kind of line once (calm twice) per video
                 if kind:
                     kind_used[kind] = kind_used.get(kind, 0) + 1
-                    line = pick(mood_bank[kind]) or (pick(mood_bank["calm"]) if "calm" in mood_bank else None)
+                    line = pick(mood_bank[kind])
+                    src = kind if line else None
+        if line:
+            g.caption_src = src
         if line:
             g.caption = line
             g.auto_caption = True

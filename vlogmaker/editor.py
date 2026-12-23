@@ -74,7 +74,8 @@ class Seg:
                     clip2=self.clip2.name if self.clip2 else None,
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
                     design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
-                    quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes])
+                    quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
+                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -1152,7 +1153,10 @@ def _auto_move(g, fc, big, grp, state):
     s, e = g.start, g.start + g.src_len
     # running: the child must really move across the frame (face followed over several
     # frames), so the speed lines and the word can trail behind in the right direction
-    if g.speed == 1 and g.out_len >= 2.5 and used.get("dash", 0) < 2 and grp in ("active", "any"):
+    from .moments import _ACTIVE_SCENES
+    running = sound.heard(g.clip, "run", s, e) or g.scene in _ACTIVE_SCENES   # a moving face alone is not running
+    if (running and g.speed == 1 and g.out_len >= 2.5 and used.get("dash", 0) < 2
+            and grp in ("active", "any")):
         from . import expr
         W_, H_ = state["size"]
         r = expr.run_direction(g.clip, s + 0.2, min(e, s + 3.2), W_, H_)
@@ -1741,6 +1745,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         emph_used = set()
         xstate = {"last": -9, "gap": int(st.get("expr_gap", 2)), "used": {}, "size": (W, H),
                   "motion_hi": _motion_hi(clips)}
+        sit_state = {}
         for i, g in enumerate(segs):
             if g.kind == "title":
                 tdz = str(np.random.default_rng(seed + 11).choice(text.title_designs(st)))
@@ -1802,18 +1807,26 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                                      else st.get("ending_text", ""))
                 p = text.ending_card(os.path.join(wd, "end.png"), W, H, st, l1, st.get("ending_sub", ""))
                 g.overlays.append((p, 0.6, g.out_len, True))
-            if g.chip and st.get("situation_tags"):      # 예능: '12월 25일 크리스마스 아침' box
-                from .moments import holiday as _hol
+            if st.get("situation_tags") and g.kind == "body":
+                # 예능 상황 자막: the day (first shot of a day), then what is clearly going on.
+                # Never the clock alone ('오후 녹화 시작' read as filler).
+                from .moments import holiday as _hol, VAR_SITU
                 tm = g.clip.time
-                tod = ("새벽" if tm.hour < 6 else "아침" if tm.hour < 11 else "낮" if tm.hour < 18
-                       else "저녁" if tm.hour < 21 else "밤")
-                hl = _hol(tm.date())
-                label = f"{tm.month}월 {tm.day}일 " + (f"{hl} " if hl else "") + tod
-                if getattr(g, "place", None):
+                label = None
+                if tm.date() != sit_state.get("day"):
+                    hl = _hol(tm.date())
+                    label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
+                    sit_state["day"] = tm.date()
+                sk = getattr(g, "scene", None)
+                if sk in VAR_SITU and sk != sit_state.get("scene"):
+                    label = (label + ", " if label else "") + VAR_SITU[sk]
+                    sit_state["scene"] = sk
+                if label and getattr(g, "place", None):
                     label += f", {g.place}"
-                p = text.situation(os.path.join(wd, f"chip_{i}.png"), W, H, st, label)
-                g.overlays.append((p, 0.2, min(g.out_len - 0.1, 3.6), True))
-            elif g.chip:
+                if label:
+                    p = text.situation(os.path.join(wd, f"chip_{i}.png"), W, H, st, label)
+                    g.overlays.append((p, 0.2, min(g.out_len - 0.1, 3.6), True))
+            elif g.chip and not st.get("situation_tags"):
                 p = fx.time_chip(os.path.join(wd, f"chip_{i}.png"), W, H, st, g.chip)
                 g.overlays.append((p, 0.35, min(g.out_len - 0.1, 3.2), True))
             if g.kind == "cookie":

@@ -21,8 +21,31 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vlogmaker import editor, qc, styles  # noqa: E402
 from vlogmaker.paths import WORK_DIR  # noqa: E402
 
-HARD = ("frozen", "black", "av_len", "peak")
+HARD = ("frozen", "black", "av_len", "peak", "caption_evidence")
 VIDEO_EXT = (".mp4", ".mov", ".m4v", ".mkv")
+
+
+def caption_cases():
+    """작업/자막시험/cases.json: {"picture.png": {"not": ["racing_game", ...]}} - a scene the
+    family said was wrong must never be judged 'clearly seen' on that picture again."""
+    import numpy as np
+    from PIL import Image
+    from vlogmaker import scene
+    d = os.path.join(WORK_DIR, "자막시험")
+    f = os.path.join(d, "cases.json")
+    if not os.path.exists(f) or not scene.available():
+        return True
+    ok = True
+    for name, rule in json.load(open(f, encoding="utf-8")).items():
+        im = np.array(Image.open(os.path.join(d, name)).convert("RGB"))[:, :, ::-1]
+        names, pr = scene.classify([np.ascontiguousarray(im)])
+        top = sorted(zip(names, pr[0]), key=lambda x: -x[1])
+        (k, p), p2 = top[0], top[1][1]
+        sure = k if (p >= 0.55 or (p >= 0.4 and p >= 3.0 * p2)) else None
+        bad = sure in rule.get("not", [])
+        ok &= not bad
+        print(f"[{'실패' if bad else '통과'}] 자막 사례 {name}: 확실한 장면 = {sure} ({k} {p:.2f})")
+    return ok
 
 
 def main():
@@ -59,6 +82,8 @@ def main():
             for r in rules:
                 if r["note"]:
                     print("       -", r["note"])
+    # wrong-caption cases the family reported (pictures kept on this PC only, 작업/자막시험)
+    failed |= not caption_cases()
     if a.save and not failed:
         base.update(now)
         with open(base_p, "w", encoding="utf-8") as f:

@@ -60,6 +60,21 @@ def check_plan(info, st=None):
                   for s in body) / max(1e-6, sum(s["length"] for s in body))
         # restraint rule: never invent captions, so only a soft floor
         rule("captions", _band(cap, 0.12, 1, 0.12), f"자막이 거의 없어요 (본편의 {cap:.0%})", round(cap, 3))
+        # captions must come from evidence: never from the clock alone, never a weak scene guess
+        try:
+            from . import moments as _m
+            clock = set()
+            for bank in (_m.TIME, _m.SON_TIME, _m.VAR_TIME, getattr(_m, "SEASON", {})):
+                for v in bank.values():
+                    clock |= set(v)
+            clock |= set(_m.WEEKEND) | {x for v in _m.WEEKDAY.values() for x in v}
+        except Exception:
+            clock = set()
+        bad = [s["caption"] for s in body if s.get("caption") in clock]
+        weak = [s["caption"] for s in body if s.get("caption_src") == "scene" and (s.get("caption_p") or 0) < 0.4]
+        nbad = len(bad) + len(weak)
+        rule("caption_evidence", 1.0 if not nbad else 0.0,
+             f"근거 없는 자막 {nbad}개: " + ", ".join((bad + weak)[:3]), nbad)
         n_split = sum(1 for s in body if s["layout"] == "split")
         splits = n_split / (total / 60)
         rule("splits", 1.0 if n_split <= 1 else _band(splits, 0, 1.0, 1.5), f"분할 화면이 많아요 (분당 {splits:.1f}번)", round(splits, 2))
@@ -144,7 +159,7 @@ def check_video(path, info, st=None):
 def score(rules):
     if not rules:
         return 0
-    w = {"frozen": 3, "av_len": 3, "black": 2, "cuts": 2, "peak": 2, "cards": 1.5, "opening": 1.5}
+    w = {"caption_evidence": 3, "frozen": 3, "av_len": 3, "black": 2, "cuts": 2, "peak": 2, "cards": 1.5, "opening": 1.5}
     tot = sum(w.get(r["key"], 1) for r in rules)
     return round(100 * sum(r["score"] * w.get(r["key"], 1) for r in rules) / tot, 1)
 
