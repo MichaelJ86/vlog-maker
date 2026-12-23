@@ -56,7 +56,8 @@ def check_plan(info, st=None):
         rule("shot_len", _band(med, 3.5, 6.5, 3), f"장면 길이 중간값 {med:.1f}초 (기준 3.5~6.5초)", med)
         long_ = sum(1 for x in lens if x > 9) / len(lens)
         rule("long_shots", _band(long_, 0, 0.12, 0.3), f"9초 넘게 늘어지는 장면이 {long_:.0%}", round(long_, 3))
-        cap = sum(s["length"] for s in body if s.get("caption")) / max(1e-6, sum(s["length"] for s in body))
+        cap = sum(s["length"] if s.get("caption") else sum(q[1] - q[0] for q in s.get("quotes") or [])
+                  for s in body) / max(1e-6, sum(s["length"] for s in body))
         # restraint rule: never invent captions, so only a soft floor
         rule("captions", _band(cap, 0.12, 1, 0.12), f"자막이 거의 없어요 (본편의 {cap:.0%})", round(cap, 3))
         n_split = sum(1 for s in body if s["layout"] == "split")

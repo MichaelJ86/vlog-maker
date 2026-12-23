@@ -8,8 +8,10 @@ import os
 from . import ffm, text
 
 MODEL = os.environ.get("VLOG_WHISPER_MODEL", "small")
+CHECK_MODEL = os.environ.get("VLOG_WHISPER_CHECK", "medium")   # a second, bigger ear for quotes
 _BAD = ("시청해주셔서", "구독", "좋아요", "MBC", "KBS", "SBS", "자막", "감사합니다.")
 _model = None
+_check_model = None
 HEARD = {}   # clip path -> [(start, end, text)] from the last run (used for auto captions)
 
 
@@ -124,7 +126,7 @@ def heard_for(segs, progress=None):
             paths.append(g.clip.path)
     out = {}
     for i, path in enumerate(paths):
-        key = orient._key(path) + "|v3"
+        key = orient._key(path) + "|v4"
         if key not in db:
             if progress:
                 progress(0.3, f"말소리 알아듣는 중 {i + 1}/{len(paths)}")
@@ -169,3 +171,134 @@ def add_auto_subtitles(segs, wd, W, H, st, progress=None):
                 png = text.caption(os.path.join(wd, f"auto_{n}.png"), W, H, st, t)
                 g.overlays.append((png, s2 - a, e2 - a, True))
     return n
+
+
+# ---- quotes: lines we are sure were said, so they can go on screen word for word ----
+def _norm(t):
+    return "".join(ch for ch in t if "\uac00" <= ch <= "\ud7a3" or ch.isdigit())
+
+
+def quote_candidates(lines):
+    """Short, clearly heard, complete lines (the small model is confident about every word)."""
+    out = []
+    for x in lines:
+        s, e, t = x[0], x[1], x[2].strip()
+        if len(x) <= 6:
+            continue                       # no word confidence: never quote
+        conf, low = x[6], x[7]
+        n = len(_norm(t))
+        if conf >= 0.8 and low >= 0.45 and 3 <= n <= 18 and 0.4 <= e - s <= 6 and plausible(x, strict=True):
+            out.append((float(s), float(e), t))
+    return out
+
+
+def _check_ear():
+    global _check_model
+    if _check_model is None:
+        from faster_whisper import WhisperModel
+        _check_model = WhisperModel(CHECK_MODEL, device="cpu", compute_type="int8")
+    return _check_model
+
+
+def verify(path, cands, progress=None):
+    """Hear each candidate again with a bigger model; keep it only when both agree.
+    Two different ears agreeing on the same words = we can put them on screen."""
+    import difflib
+    import json
+    import numpy as np
+    from . import orient
+    if not cands:
+        return []
+    cf = os.path.join(os.path.dirname(_cache_file()), "말소리확인.json")
+    try:
+        with open(cf, encoding="utf-8") as f:
+            db = json.load(f)
+    except Exception:
+        db = {}
+    base = orient._key(path) + "|" + CHECK_MODEL
+    out, dirty = [], False
+    for s, e, t in cands:
+        k = f"{base}|{s:.2f}|{e:.2f}"
+        if k not in db:
+            try:
+                raw = ffm.pipe(["-ss", f"{max(0, s - 0.35):.2f}", "-t", f"{e - s + 0.7:.2f}", "-i", path,
+                                "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])
+                audio = np.frombuffer(raw, np.int16).astype(np.float32) / 32768.0
+                segs, _ = _check_ear().transcribe(audio, language="ko", beam_size=5, vad_filter=False,
+                                                  condition_on_previous_text=False)
+                db[k] = " ".join(x.text.strip() for x in segs)
+            except Exception:
+                db[k] = ""
+            dirty = True
+        a, b = _norm(t), _norm(db[k])
+        if a and b and difflib.SequenceMatcher(None, a, b).ratio() >= 0.86:
+            out.append((s, e, t))
+    if dirty:
+        try:
+            with open(cf, "w", encoding="utf-8") as f:
+                json.dump(db, f, ensure_ascii=False)
+        except Exception:
+            pass
+    return out
+
+
+def place_quotes(segs, heard, progress=None):
+    """Put double-checked spoken lines on the shots where they are said (timed to the speech).
+    A shot with a quote gets no other caption: what was really said beats anything we could write."""
+    by_path = {}
+    for g in segs:
+        if g.kind == "body" and g.layout == "single" and g.speed == 1 and g.orig_volume > 0.2:
+            by_path.setdefault(g.clip.path, []).append(g)
+    n = 0
+    for i, (path, gs) in enumerate(by_path.items()):
+        lines = (heard or {}).get(path) or []
+        cands = []
+        for s, e, t in quote_candidates(lines):
+            # inside a shot, or close enough that the shot can slide over it
+            if any(g.start - 4.5 <= s and e <= g.start + g.src_len + 4.5 for g in gs):
+                cands.append((s, e, t))
+        if not cands:
+            continue
+        if progress:
+            progress(0.32, f"확실히 들린 말 확인 중 {i + 1}/{len(by_path)}")
+        for s, e, t in verify(path, cands):
+            _nudge(segs, gs, s, e)
+            for g in gs:
+                a, b = g.start, g.start + g.src_len
+                if a + 0.2 <= s and e <= b - 0.1 and len(g.quotes) < 2:
+                    t0 = max(0.15, s - a - 0.1)
+                    t1 = min(g.out_len - 0.1, max(e - a + 0.7, t0 + 1.4))
+                    if g.quotes and t0 < g.quotes[-1][1] + 0.2:
+                        continue
+                    if t1 - t0 >= 1.0:
+                        g.quotes.append((t0, t1, t.rstrip(".")))
+                        n += 1
+                    break
+    return n
+
+
+def _nudge(segs, gs, s, e):
+    """Slide a shot (at most 4 s) so a sure line falls inside it: a moment with words we
+    can show is worth more than the same moment a little earlier or later."""
+    if any(g.start + 0.2 <= s and e <= g.start + g.src_len - 0.1 for g in gs):
+        return
+    for g in gs:
+        L = g.src_len
+        if e - s > L - 0.5 or g.punch is not None or getattr(g, "quotes", None) or g.caption:
+            continue
+        k = segs.index(g)
+        if k and segs[k - 1].kind == "card":
+            continue            # the card plays the footage just before this shot
+        new = min(max(g.start, e + 0.6 - L), s - 0.6)
+        if abs(new - g.start) > 4.0 or new < 0:
+            continue
+        need = new + (L + g.handle) * g.speed + 0.12
+        if need > g.clip.duration:
+            continue
+        used = [(o.start, o.start + o.src_len) for o in segs if o is not g and o.clip is g.clip]
+        used += [(o.start2, o.start2 + o.src_len) for o in segs
+                 if o is not g and getattr(o, "clip2", None) is g.clip]
+        if any(new < b_ + 0.3 and a_ < new + L + 0.3 for a_, b_ in used):
+            continue
+        g.start = new
+        return

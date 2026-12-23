@@ -60,6 +60,7 @@ class Seg:
         self.chip = None              # time sticker text
         self.chapter = False
         self.caption = None
+        self.quotes = []              # [(t0, t1, text)] words really said, double-checked
 
     @property
     def src_len(self):
@@ -72,7 +73,8 @@ class Seg:
                     trans=list(self.trans) if self.trans else None,
                     clip2=self.clip2.name if self.clip2 else None,
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
-                    design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False))
+                    design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
+                    quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes])
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -1626,6 +1628,12 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     heard.setdefault(k, v)
             except Exception:
                 pass
+            if st.get("quotes", True) and not auto_subs:
+                try:      # words we are sure were said: heard by two different models
+                    _log(progress, 0.32, "확실히 들린 말 골라내는 중")
+                    _subs.place_quotes(segs, heard, progress)
+                except Exception:
+                    pass
             moments.add(segs, rng, analyze.STEP, heard, every=float(st.get("moments_every", 16)),
                         tone=st.get("moments_tone", "family"), birth_year=st.get("child_birth_year"))
         if ai_editor:
@@ -1673,6 +1681,9 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 a, b = (_month_texts if chapter_unit(clips) == "month" else _date_texts)(g.clip.time.date())
                 p = text.chapter_label(os.path.join(wd, f"chap_{i}.png"), W, H, st, a, b)
                 g.overlays.append((p, 0.3, min(g.out_len, 3.2), True))
+            for qi, (q0, q1, qt) in enumerate(g.quotes):
+                p = text.caption(os.path.join(wd, f"quote_{i}_{qi}.png"), W, H, st, qt)
+                g.overlays.append((p, q0, q1, True))
             if g.caption:
                 p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)
                 if fun:
@@ -1823,12 +1834,12 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                   f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=6:attack=60:release=900:knee=4:makeup=1[md];"
                   "[orig][md]amix=inputs=2:normalize=0:duration=first,"
                   "acompressor=threshold=0.18:ratio=2:attack=25:release=300:makeup=1,"
-                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,alimiter=limit=0.72:level=false:attack=3:release=60[a]")
+                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000,alimiter=limit=0.72:level=false:attack=3:release=60[a]")
             ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
-                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
+                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path])
         else:
-            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,alimiter=limit=0.72:level=false",
-                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out_path])
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,aresample=48000,alimiter=limit=0.72:level=false",
+                     *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path])
 
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,
                     seed=seed, music=mlabel, bpm=round(bpm, 1), size=f"{W}x{H}",

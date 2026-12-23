@@ -482,7 +482,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
     for g in segs:
         t0 = t
         t += g.out_len
-        if g.kind != "body" or g.caption or g.layout not in ("single", "split"):
+        if g.kind != "body" or g.caption or g.layout not in ("single", "split") or getattr(g, "quotes", None):
             if g.kind == "body":
                 seen_day.add(g.clip.time.date())
             continue
