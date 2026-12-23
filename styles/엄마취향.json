@@ -52,6 +52,8 @@
   "time_chips": true,
   "date_cards": true,
   "moments": true,
+  "_아이": "아이가 태어난 해. 날짜에 맞춰 '1학년의 크리스마스' 같은 기록 자막을 만들어요 (비우면 안 씀)",
+  "child_birth_year": 2018,
   "_감성자막": "몇 초마다 감성 자막을 넣을지, emphasis = 웃음 터질 때 큰 리액션 자막(1분에 2개쯤)",
   "moments_every": 9,
   "emphasis": true,

@@ -1568,7 +1568,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             except Exception:
                 pass
             moments.add(segs, rng, analyze.STEP, heard, every=float(st.get("moments_every", 16)),
-                        tone=st.get("moments_tone", "family"))
+                        tone=st.get("moments_tone", "family"), birth_year=st.get("child_birth_year"))
         if ai_editor:
             from . import ai_editor as _ai, moments as _m2, subs as _subs2
             try:

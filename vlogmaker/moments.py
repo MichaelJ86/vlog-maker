@@ -363,7 +363,25 @@ def _strict_scene(g):
     return None, p
 
 
-def _mom_line(g, c, new_day, hol, said, pick):
+def school_label(d, birth_year):
+    """'1학년' for a child born in birth_year on date d (Korean school year starts in March); None outside 1-6."""
+    if not birth_year:
+        return None
+    grade = d.year - int(birth_year) - (6 if d.month >= 3 else 7)
+    return f"{grade}학년" if 1 <= grade <= 6 else None
+
+
+# mom-vlog 'record' lines: the child's school year makes the day a keepsake ("1학년의 크리스마스")
+MOM_RECORD = {
+    "크리스마스": ["*{g}*의 크리스마스♥", "{g} 겨울, *메리 크리스마스*♥"],
+    "이브": ["*{g}*의 크리스마스 이브"],
+    "새해": ["*{g}*, 새해 복 많이 받자♥"],
+    "어린이날": ["*{g}*의 어린이날♥"],
+    None: ["*{g}* 우리 아들의 하루", "(*{g}*의 오늘을 기록해..)"],
+}
+
+
+def _mom_line(g, c, new_day, hol, said, pick, grade=None, first=False):
     """엄마취향: one line that follows what is said, what is clearly seen and what day it is,
     in mom's voice. None when there is nothing sure to say (no filler)."""
     from . import sound
@@ -397,7 +415,11 @@ def _mom_line(g, c, new_day, hol, said, pick):
             line = pick(SCENE[sc])
             if line:
                 return line
-    # 3. the day itself
+    # 3. the day itself (a keepsake line with the school year on a holiday or the very first day)
+    if new_day and grade and (hol in MOM_RECORD or first):
+        line = pick([x.format(g=grade) for x in MOM_RECORD.get(hol if hol in MOM_RECORD else None)])
+        if line:
+            return line
     if new_day and hol in MOM_HOLIDAY:
         line = pick(MOM_HOLIDAY[hol])
         if line:
@@ -412,7 +434,7 @@ def holiday_alias(h):
     return "크리스마스" if h == "연말" else h
 
 
-def add(segs, rng, step, heard=None, every=16.0, tone="family"):
+def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None):
     """Give some body shots a caption. `heard`: {clip path: [(start, end, text)]}."""
     mood_bank = VAR_MOOD if tone == "variety" else SON_MOOD if tone == "son" else MOOD
     time_bank = VAR_TIME if tone == "variety" else SON_TIME if tone == "son" else TIME
@@ -435,6 +457,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
         every = max(3.0, every)
     last_t, t = -99.0, 0.0
     seen_day = set()
+    seen_first = False
     # the day's theme: a scene that clearly dominates that day's clips (e.g. a birthday party)
     day_theme = {}
     try:
@@ -476,7 +499,9 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family"):
             if new_day or t0 - last_t >= every * 0.8:
                 said = " ".join(x[2] for x in (heard or {}).get(c.path, [])
                                 if x[1] > g.start and x[0] < g.start + g.src_len)
-                line = _mom_line(g, c, new_day, holiday(d), said, pick)
+                line = _mom_line(g, c, new_day, holiday(d), said, pick, school_label(d, birth_year),
+                                 first=not seen_first)
+                seen_first = True
             if line:
                 g.caption = line
                 g.auto_caption = True
