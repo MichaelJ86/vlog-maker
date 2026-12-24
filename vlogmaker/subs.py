@@ -124,6 +124,12 @@ def heard_for(segs, progress=None):
     for g in segs:
         if g.kind == "body" and g.clip.has_audio and g.clip.path not in paths:
             paths.append(g.clip.path)
+    return _hear_paths(paths, db, progress)
+
+
+def _hear_paths(paths, db, progress=None):
+    import json
+    from . import orient
     out = {}
     for i, path in enumerate(paths):
         key = orient._key(path) + "|v4"
@@ -176,6 +182,28 @@ def add_auto_subtitles(segs, wd, W, H, st, progress=None):
 # ---- quotes: lines we are sure were said, so they can go on screen word for word ----
 def _norm(t):
     return "".join(ch for ch in t if "\uac00" <= ch <= "\ud7a3" or ch.isdigit())
+
+
+def sure_lines(clips, progress=None):
+    """Before shots are chosen: lines we are sure were said in each clip ({path: [(s, e, text)]}),
+    so the edit can be built around them instead of finding them by luck afterwards."""
+    import json
+    if not available():
+        return {}
+    try:
+        with open(_cache_file(), encoding="utf-8") as f:
+            db = json.load(f)
+    except Exception:
+        db = {}
+    heard = _hear_paths([c.path for c in clips if c.has_audio], db, progress)
+    out = {}
+    for i, (path, lines) in enumerate(heard.items()):
+        cands = quote_candidates(lines)
+        if cands:
+            if progress:
+                progress(0.12, f"확실히 들린 말 확인 중 {i + 1}/{len(heard)}")
+            out[path] = verify(path, cands)
+    return out
 
 
 def quote_candidates(lines):

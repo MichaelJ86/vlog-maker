@@ -512,6 +512,25 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         got = 0.0
         tries = 0
         kind = _clip_character(c)
+        # first the moments with words we are sure were said: they become captions later
+        for qs, qe, _t in sorted(getattr(c, "sure_lines", None) or [], key=lambda x: x[0]):
+            if got >= budget * 0.85:
+                break
+            L = shot_len(int(rng.choice(st["cut_beats"])))
+            L = max(L, min(qe - qs + 1.6, shot_len(10)))
+            if L > c.duration - 0.4:
+                L = c.duration - 0.4
+            if qe - qs > L - 1.0:
+                continue
+            s0 = min(max(0.0, qs - 0.8), c.duration - 0.4 - L)
+            if s0 > qs - 0.3 or any(s0 < b + 0.3 and s0 + L > a - 0.3 for a, b in used[c.path]):
+                continue
+            g = Seg(c, s0, L, "body")
+            g.orig_volume = st["orig_volume"]
+            g.zoom = st["push_in"] * (1 if len(body) % 2 == 0 else -1)
+            used[c.path].append((s0, s0 + L))
+            body.append(g)
+            got += L
         while got < budget * 0.85 and tries < 12:
             tries += 1
             # talking -> let it breathe; lots of action -> quick cuts
@@ -1692,6 +1711,15 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         bpm *= 2
 
     captions = read_captions(captions_file)
+    if moments_on and st.get("quotes", True) and not auto_subs:
+        try:      # hear the clips first, so shots can be built around what was surely said
+            from . import subs as _subs0
+            _log(progress, 0.12, "말소리 먼저 듣는 중")
+            sure = _subs0.sure_lines(clips, progress)
+            for c in clips:
+                c.sure_lines = sure.get(c.path, [])
+        except Exception:
+            pass
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
     from . import moments as _mom
@@ -1776,6 +1804,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         last_day = clips[-1].time.date()
         if not title:
             title = st.get("default_title", "우리의 하루")
+        if subtitle is None and st.get("title_date") is False:
+            subtitle = ""          # the date cards already say when
         if subtitle is None:
             subtitle = (f"{first_day:%Y. %m. %d}" if first_day == last_day
                         else f"{first_day:%Y. %m. %d} - {last_day:%m. %d}")
@@ -1963,11 +1993,11 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                   f"[m][sc]sidechaincompress=threshold={st['duck_threshold']}:ratio=6:attack=60:release=900:knee=4:makeup=1[md];"
                   "[orig][md]amix=inputs=2:normalize=0:duration=first,"
                   "acompressor=threshold=0.18:ratio=2:attack=25:release=300:makeup=1,"
-                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=48000,alimiter=limit=0.72:level=false:attack=3:release=60[a]")
+                  f"loudnorm=I={lufs}:TP=-1.5:LRA=11,aresample=192000,alimiter=limit=0.66:level=false:attack=3:release=60,aresample=48000[a]")
             ffm.run(["-i", body, "-i", bgm, "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path])
         else:
-            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,aresample=48000,alimiter=limit=0.72:level=false",
+            ffm.run(["-i", body, "-map", "0:v", "-map", "0:a", "-af", f"highpass=f=70,loudnorm=I={lufs}:TP=-1.5,aresample=192000,alimiter=limit=0.66:level=false,aresample=48000",
                      *FINAL_V, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path])
 
         info = dict(subs_note=subs_note, output=os.path.abspath(out_path), style=st["name"], title=title, subtitle=subtitle,

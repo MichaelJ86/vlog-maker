@@ -1,4 +1,5 @@
 {
+  "title_date": false,
   "collage_bg": "blur",
   "slowmo_evidence": true,
   "clip_share_max": 0.2,
@@ -61,12 +62,7 @@
   "intro_cut_beats": 2,
   "title_beats": 4,
   "ending_beats": 5,
-  "cut_beats": [
-    4,
-    6,
-    6,
-    8
-  ],
+  "cut_beats": [4, 6, 6, 8],
   "min_shot": 2.4,
   "target_ratio": 0.35,
   "min_length": 40,
