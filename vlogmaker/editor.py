@@ -169,6 +169,17 @@ def _snap_quiet(clip, s, L, used, reach=0.45):
     return float(best)
 
 
+def _lively(c):
+    """Something we can tell happens in this clip: a line surely said, or laughter, cheering, a shout."""
+    if getattr(c, "sure_lines", None):
+        return True
+    try:
+        return any(sound.heard(c, k, t, t + 2.0) for k in ("laugh", "cheer", "scream")
+                   for t in np.arange(0.0, max(0.0, c.duration - 1.0), 1.0))
+    except Exception:
+        return True
+
+
 def _clip_character(c):
     """'talk' (people talking a lot), 'action' (lots of movement) or 'calm'."""
     m = c.metrics
@@ -507,6 +518,14 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     cap = share * body_target if share else 1e9
     if share:
         budgets = np.minimum(budgets, cap)
+    # a clip where nothing can be shown to happen (no sure words, no laugh, cheer or shout)
+    # gets half the room: watching the same quiet moment for 15 s is the dull part of a video
+    clip_cap = {c.path: cap for c in pool}
+    if share:
+        for i, c in enumerate(pool):
+            if not _lively(c):
+                clip_cap[c.path] = cap * 0.5
+                budgets[i] = min(budgets[i], cap * 0.5)
     body = []
     for c, budget in zip(pool, budgets):
         got = 0.0
@@ -570,7 +589,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         for c in pool:
             if L > c.duration - 0.4:
                 continue
-            if sum(g.out_len for g in body if g.clip is c) + L > cap:
+            if sum(g.out_len for g in body if g.clip is c) + L > max(clip_cap.get(c.path, cap), 0) + 0.5:
                 continue
             w = _pick_windows(c, L, 1, used[c.path], min_score=-1.0)
             if w and (best is None or w[0][1] > best[0]):
