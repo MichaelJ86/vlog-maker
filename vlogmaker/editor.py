@@ -184,7 +184,7 @@ def _clip_character(c):
     return "calm"
 
 
-def _add_slowmo(body, beat):
+def _add_slowmo(body, beat, need_reason=False):
     """Slow motion only for the few most dynamic moments (about one per minute), never on talking."""
     total = sum(g.out_len for g in body)
     budget = max(1, int(total / 60))
@@ -202,6 +202,15 @@ def _add_slowmo(body, beat):
         m = float(np.mean(mot[i0:i1]))
         if m < 7 and not c.is_slowmo_source:
             continue
+        if need_reason and not c.is_slowmo_source:
+            # a shaky camera is not a moment: replay only what was heard or clearly seen happening
+            from .moments import _ACTIVE_SCENES, _strict_scene
+
+            def _mom_strict(g):
+                return _strict_scene(g)[0]
+            s, e = g.start, g.start + g.out_len
+            if not (_mom_strict(g) in _ACTIVE_SCENES or any(sound.heard(c, k, s, e) for k in ("laugh", "cheer", "run"))):
+                continue
         cands.append((m + (6 if c.is_slowmo_source else 0), k))
     cands.sort(reverse=True)
     chosen = []
@@ -342,6 +351,8 @@ def _place_order(clips):
         for i, c in enumerate(cs):
             groups.setdefault(find(i), []).append(c)
         for g in sorted(groups.values(), key=lambda g: g[0].time):
+            for c in g:
+                c.place_grp = (d, g[0].name)      # same day, same place
             order += g
     for c in order:
         c.seq = seq
@@ -416,13 +427,21 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
             cand.append((sc, c, s0))
     cand.sort(key=lambda x: -x[0])
     cells, seen = [], set()
-    for sc, c, s0 in cand:
-        if c.path in seen and len(seen) < len(clips):
-            continue
-        seen.add(c.path)
-        cells.append((c, s0))
-        if len(cells) >= n_cells:
-            break
+    # one cell per place first (four shots of the same claw machine is not a highlight reel),
+    # then one per clip, then anything
+    for rule in ("place", "clip", "any"):
+        for sc, c, s0 in cand:
+            if len(cells) >= n_cells:
+                break
+            if any(c is c0 and abs(s0 - t0) < col_len for c0, t0 in cells):
+                continue
+            if rule != "any" and c.path in seen:
+                continue
+            if rule == "place" and any(getattr(c, "place_grp", c.path) == getattr(c0, "place_grp", c0.path)
+                                       for c0, _ in cells):
+                continue
+            seen.add(c.path)
+            cells.append((c, s0))
     if n_cells and len(cells) == n_cells:
         cells.sort(key=lambda x: rng.random())
         col = Seg(cells[0][0], cells[0][1], col_len, "teaser")
@@ -452,6 +471,13 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         if st.get("title_pick") == "fun":     # open on the liveliest, loudest moment (a hook)
             lrel = np.interp(starts, c.t, c.metrics["loud"]) - np.median(c.metrics["loud"])
             calm = sc + 0.08 * mrel + 0.04 * lrel
+            # a real laugh or cheer is the best hook there is
+            try:
+                joy = np.array([1.0 if (sound.heard(c, "laugh", a, a + title_len) or
+                                        sound.heard(c, "cheer", a, a + title_len)) else 0.0 for a in starts])
+                calm = calm + 1.5 * joy
+            except Exception:
+                pass
         else:
             calm = sc - 0.15 * mrel
         i = int(np.argmax(calm))
@@ -477,6 +503,10 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     pool = select_clips(clips, max_clips, rng) if len(clips) > max_clips and not include_all else clips
     weights = np.array([c.duration ** 0.6 for c in pool])
     budgets = body_target * weights / weights.sum()
+    share = float(st.get("clip_share_max", 0) or 0)     # one long clip must not take over the video
+    cap = share * body_target if share else 1e9
+    if share:
+        budgets = np.minimum(budgets, cap)
     body = []
     for c, budget in zip(pool, budgets):
         got = 0.0
@@ -520,6 +550,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         best = None
         for c in pool:
             if L > c.duration - 0.4:
+                continue
+            if sum(g.out_len for g in body if g.clip is c) + L > cap:
                 continue
             w = _pick_windows(c, L, 1, used[c.path], min_score=-1.0)
             if w and (best is None or w[0][1] > best[0]):
@@ -609,7 +641,7 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
         if a.clip is b.clip and a.zoom:
             b.zoom = a.zoom
     if use_slowmo and st.get("slowmo"):
-        _add_slowmo(body, beat)
+        _add_slowmo(body, beat, need_reason=bool(st.get("slowmo_evidence")))
     body = _make_splits(body, rng, beat, int(st.get("split_gap", 4)))
     _add_punches(body, st.get("punch_gap", 3), tuple(st.get("punch_sounds", ["laugh", "cheer"])))
     if time_chips:
@@ -825,7 +857,14 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         cw, ch = (W - gap * 3) // 2, (H - gap * 3) // 2
         cw -= cw % 2
         ch -= ch % 2
-        fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[c_bg]")
+        bgk = len(g.cells)
+        if st.get("collage_bg") == "blur":     # the first moment, blurred and dimmed: no empty paper
+            c, s0 = g.cells[0]
+            fc.append(f"[{bgk}:v]{orient.vf(c)}fps={FPS},trim=duration={D:.3f},setpts=PTS-STARTPTS,"
+                      f"tpad=stop_mode=clone:stop_duration={D:.2f},{_cover(W, H)},scale={max(16, W // 4)}:{max(16, H // 4)},"
+                      f"boxblur=12:2,scale={W}:{H},{st['grade']},eq=brightness=-0.12:saturation=0.8,format=yuv420p[c_bg]")
+        else:
+            fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[c_bg]")
         last = "c_bg"
         for k, (c, s0) in enumerate(g.cells):
             inputs += ["-ss", f"{s0:.3f}", "-t", f"{D + 0.05:.3f}", "-i", c.path]
@@ -839,10 +878,13 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
             last = f"cc{k}"
         extra = ",vignette=angle=PI/5" if st.get("vignette") else ""
         fc.append(f"[{last}]format=yuv420p{extra}[base]")
+        if st.get("collage_bg") == "blur":
+            c, s0 = g.cells[0]
+            inputs += ["-ss", f"{s0:.3f}", "-t", f"{D + 0.05:.3f}", "-i", c.path]
         sfx = fx.sfx_track(os.path.join(wd, f"sfx_{idx}.wav"), D,
                            [("pop", k * g.step) for k in range(n)])
         inputs += ["-i", sfx]
-        audio_src = [(len(g.cells), 1.0)]
+        audio_src = [(len(g.cells) + (1 if st.get("collage_bg") == "blur" else 0), 1.0)]
     elif g.layout == "card":
         from . import cards as _cards
         bg, photo = _cards.make(getattr(g, "card_design", "polaroid"), g.clip, g.start + 0.3, W, H, st,
