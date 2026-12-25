@@ -30,6 +30,7 @@ MEMORY = os.path.join(WORK_DIR, "얼굴기억.npz")
 OUT_DIR = os.path.join(WORK_DIR, "모자이크")
 THUMBS = os.path.join(WORK_DIR, "얼굴사진")
 MERGE = 0.52
+REMEMBER = 0.55   # remembered faces: look-alike children sat at 0.47-0.50, family fronts at 0.70+
 SAME = 0.40          # SFace cosine: same person at or above this (OpenCV's own threshold is 0.363)
 _lock = threading.Lock()
 
@@ -182,12 +183,23 @@ def remember(groups):
         extra = np.asarray(g.get("extra", np.zeros((0, embs.shape[1]))), np.float32).reshape(-1, embs.shape[1])
         side = extra[:12]                             # side views folded in from small boxes
         main = embs[:len(embs) - len(extra)]
-        items.append((gid, np.concatenate([main[:40 - len(side)], side]), g["thumb"]))
+        thumb = os.path.join(THUMBS, "기억", gid + ".jpg")   # own copy: scan thumbs get overwritten
+        try:
+            os.makedirs(os.path.dirname(thumb), exist_ok=True)
+            with open(g["thumb"], "rb") as src, open(thumb, "wb") as dst:
+                dst.write(src.read())
+        except OSError:
+            thumb = g["thumb"]
+        items.append((gid, np.concatenate([main[:40 - len(side)], side]), thumb))
     save_memory(items)
 
 
 def forget(face_id):
     items = [x for x in load_memory() if x[0] != face_id]
+    try:
+        os.remove(os.path.join(THUMBS, "기억", face_id + ".jpg"))
+    except OSError:
+        pass
     save_memory(items)
     return items
 
@@ -290,7 +302,7 @@ def scan(paths, progress=None, cancel=None):
         _imwrite(path, g["th"])
         out.append(dict(id=f"g{k}", thumb=path, n=g["n"], emb=g["emb"], embs=np.array(g["embs"], np.float32),
                         extra=np.array(g["extra"], np.float32).reshape(-1, len(g["emb"])),
-                        remembered=_remembered_sim(g["emb"], memory) >= SAME + 0.05))
+                        remembered=_remembered_sim(g["emb"], memory) >= REMEMBER))
     return out
 
 
