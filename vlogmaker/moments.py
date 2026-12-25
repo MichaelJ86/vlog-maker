@@ -306,7 +306,7 @@ VAR_SITU = {
     "meal": "식사 시간", "restaurant": "맛집 탐방", "bbq": "고기 파티", "pizza": "피자 파티",
     "noodles": "면치기 타임", "ice_cream": "아이스크림 타임", "dessert": "디저트 타임", "cooking": "요리 대결",
     "playground": "놀이터 접수", "slide": "미끄럼틀 레이스", "swing": "그네 타기", "trampoline": "점프 대결",
-    "kids_cafe": "키즈카페 접수", "pool": "물놀이 현장", "beach": "바닷가 도착", "snow": "눈밭 현장",
+    "kids_cafe": "키즈카페 접수", "fountain": "분수 구경", "pool": "물놀이 현장", "beach": "바닷가 도착", "snow": "눈밭 현장",
     "sledding": "눈썰매 레이스", "ski": "스키장 도착", "zoo": "동물원 탐방", "aquarium": "아쿠아리움 탐방",
     "amusement": "놀이공원 입성", "camping": "캠핑장 도착", "hiking": "등산 미션", "bike": "자전거 레이스",
     "soccer": "축구 한판", "taekwondo": "태권도 시범", "performance": "무대 공개", "dance": "댄스 타임",

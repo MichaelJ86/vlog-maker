@@ -64,6 +64,8 @@ def tracks():
         out = []
         for dp, _dns, fns in os.walk(root):
             rel_dir = os.path.relpath(dp, root)
+            if any(part.startswith("_") for part in rel_dir.split(os.sep) if part != "."):
+                continue          # '_제외' and other '_' folders: songs taken out of use
             folder = "" if rel_dir == "." else rel_dir.split(os.sep)[0]
             for f in sorted(fns):
                 if os.path.splitext(f)[1].lower() in EXT:
