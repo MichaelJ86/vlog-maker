@@ -5,6 +5,7 @@
 * thumbnails, per-clip captions, style / music / options, progress bar
 """
 import datetime as dt
+import json
 import os
 import re
 import sys
@@ -498,8 +499,12 @@ class Main(QMainWindow):
         for c in (self.auto_subs, self.subs_install, self.slowmo, self.cookie):
             chk.addWidget(c)
         f4.addRow(chk)
+        self.autoplay = QCheckBox("완성되면 바로 재생")
+        self.autoplay.setToolTip("영상이 다 만들어지면 자동으로 열어서 틀어줘요. 끄면 '완성 영상 보기' 버튼으로 열 수 있어요.")
+        self.autoplay.setChecked(_pref("autoplay", True))
+        self.autoplay.toggled.connect(lambda v: _set_pref("autoplay", bool(v)))
         chk2 = QHBoxLayout()
-        for c in (self.moments, self.cards, self.chips, self.stamp):
+        for c in (self.moments, self.cards, self.chips, self.stamp, self.autoplay):
             chk2.addWidget(c)
         chk2.addStretch(1)
         f4.addRow(chk2)
@@ -1044,7 +1049,8 @@ class Main(QMainWindow):
                             + (f" · {info['subs_note']}" if info.get("subs_note") else "")
                             + (f"\n{info['quality']['summary']}" if (info.get("quality") or {}).get("summary") else "")
                             + f"\n{info['output']}")
-        self.open_result()
+        if self.autoplay.isChecked():
+            self.open_result()
         if str(info.get("subs_note") or "").startswith("자동 자막 실패"):
             QMessageBox.information(self, "VLog Maker",
                                     "영상은 완성됐는데 자동 자막은 실패했어요.\n\n" + info["subs_note"][:800]
@@ -1067,6 +1073,32 @@ class Main(QMainWindow):
     def again(self):
         self.seed.clear()
         self.make()
+
+
+_PREFS = os.path.join(WORK_DIR, "앱설정.json")
+
+
+def _pref(key, default):
+    try:
+        with open(_PREFS, encoding="utf-8") as f:
+            return json.load(f).get(key, default)
+    except Exception:
+        return default
+
+
+def _set_pref(key, value):
+    try:
+        try:
+            with open(_PREFS, encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+        d[key] = value
+        os.makedirs(WORK_DIR, exist_ok=True)
+        with open(_PREFS, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+    except Exception:
+        pass
 
 
 def open_path(p):

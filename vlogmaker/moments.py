@@ -452,6 +452,36 @@ def holiday_alias(h):
     return "크리스마스" if h == "연말" else h
 
 
+ARRIVE_WORDS = ("도착", "출발", "입성", "접수")
+
+
+def mark_late_arrivals(body):
+    """g.late_arrival: the place this shot shows was already on screen earlier that day, so an
+    arrival line ('바다 도착!') would come after the fact. Looser than a caption check on purpose:
+    if the earlier shot even probably showed the place, arriving now reads wrong."""
+    try:
+        from . import scene as _scene
+    except Exception:
+        return
+    shown = []      # (date, probs, place group) of earlier shots
+    for g in body:
+        d = g.clip.time.date()
+        sc, _p = _strict_scene(g)
+        try:
+            pr = _scene.shot_probs(g.clip, g.start, g.start + g.src_len) or {}
+        except Exception:
+            pr = {}
+        grp = getattr(g.clip, "place_grp", None)
+        g.late_arrival = False
+        for d0, pr0, grp0 in shown:
+            if d0 != d:
+                continue
+            if (sc and pr0.get(sc, 0) >= 0.2) or (grp is not None and grp == grp0):
+                g.late_arrival = True
+                break
+        shown.append((d, pr, grp))
+
+
 def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None):
     """Give some body shots a caption. `heard`: {clip path: [(start, end, text)]}."""
     mood_bank = VAR_MOOD if tone == "variety" else SON_MOOD if tone == "son" else MOOD
@@ -460,8 +490,12 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
     kind_used = {}
     out = 0
 
+    late = {"on": False}
+
     def pick(cands):
         free = [x for x in cands if x not in used_lines]
+        if late["on"]:      # the place was already on screen: no "we've arrived" lines
+            free = [x for x in free if not any(w in x for w in ARRIVE_WORDS)]
         if not free:
             return None
         x = free[int(rng.integers(len(free)))]
@@ -497,6 +531,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
         pass
     for g in body:
         g.scene = scene_of(g, holiday(g.clip.time.date()))
+    mark_late_arrivals(body)
     for g in segs:
         t0 = t
         t += g.out_len
@@ -511,6 +546,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
         if any(os.path.basename(o[0]).startswith("auto_") for o in g.overlays):
             continue          # people are talking here: their words are already on screen
         line = None
+        late["on"] = bool(getattr(g, "late_arrival", False))
         new_day = d not in seen_day
         seen_day.add(d)
         if tone not in ("son", "variety"):

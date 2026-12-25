@@ -1909,7 +1909,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                     label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
                     sit_state["day"] = tm.date()
                 sk = getattr(g, "scene", None)
-                if sk in VAR_SITU and sk != sit_state.get("scene"):
+                if sk in VAR_SITU and sk != sit_state.get("scene") and not (
+                        getattr(g, "late_arrival", False) and any(w in VAR_SITU[sk] for w in ("도착", "출발", "입성", "접수"))):
                     label = (label + ", " if label else "") + VAR_SITU[sk]
                     sit_state["scene"] = sk
                 if label and getattr(g, "place", None):

@@ -171,6 +171,8 @@ def add_auto_subtitles(segs, wd, W, H, st, progress=None):
                 s2, e2 = max(s, a), min(e, b)
                 if e2 - s2 < 0.6:
                     continue
+                if has_name(t):
+                    continue          # names are misheard too often (시훈 -> 시윤): never on screen
                 if len(t) > 40:
                     t = t[:38] + "…"
                 n += 1
@@ -206,6 +208,37 @@ def sure_lines(clips, progress=None):
     return out
 
 
+import re as _re
+
+# common words that look like "name + 이/아/야" but are not names
+_NOT_NAMES = {"고양", "호랑", "원숭", "거북", "어린", "괜찮", "어떡", "그렇", "이렇", "저렇", "어떻", "놀이",
+              "하나", "다섯", "여섯", "일곱", "여덟", "아홉", "엄마", "아빠", "할미", "언니", "누나", "오빠",
+              "형아", "동생", "친구", "선생", "아저", "아줌", "할아", "할머",
+              "똑같", "깨끗", "따뜻", "느긋", "반듯", "가볍", "무겁", "진짜", "정말", "아니"}
+_PARTICLES = "가|는|도|랑|를|의|한테|하고|에게|네|만|까지|처럼|보다|야|아|"
+
+
+def _batchim(ch):
+    o = ord(ch) - 0xAC00
+    return 0 <= o < 11172 and o % 28 != 0
+
+
+def has_name(text):
+    """Does this line probably contain a person's given name? Korean names are spoken as
+    '시훈이가', '시훈이한테', '시훈아', '지우야'. Unsure -> treat as a name (leave it out)."""
+    words = _re.findall(r"[가-힣]+", text or "")
+    for k, w in enumerate(words):
+        last = k == len(words) - 1 and len(words) > 1          # '잠옷이야', '진짜야' at the end = "it is ...", not a call
+        m = _re.fullmatch(r"([가-힣]{2})이(" + _PARTICLES + ")", w)
+        if m and _batchim(m.group(1)[-1]) and m.group(1) not in _NOT_NAMES \
+                and not (last and m.group(2) in ("야", "아", "")):
+            return True
+        m = _re.fullmatch(r"([가-힣]{2})(아|야)", w)
+        if m and not last and m.group(1) not in _NOT_NAMES and (_batchim(m.group(1)[-1]) == (m.group(2) == "아")):
+            return True
+    return False
+
+
 def quote_candidates(lines):
     """Short, clearly heard, complete lines (the small model is confident about every word)."""
     out = []
@@ -215,6 +248,8 @@ def quote_candidates(lines):
             continue                       # no word confidence: never quote
         conf, low = x[6], x[7]
         n = len(_norm(t))
+        if has_name(t):
+            continue                       # a name is the word most often misheard
         if conf >= 0.8 and low >= 0.45 and 3 <= n <= 18 and 0.4 <= e - s <= 6 and plausible(x, strict=True):
             out.append((float(s), float(e), t))
     return out
