@@ -1607,7 +1607,7 @@ def _auto_music(clips, st, seed, length=None):
 def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향", music_choice="auto",
               aspect="auto", length=None, seed=None, captions_file=None, auto_subs=False,
               date_stamp=None, time_chips=None, date_cards=None, moments_on=None, slowmo=True, cookie=None, ending_text=None, progress=None,
-              keep_work=False, cancel=None, effects=None, ai_editor=False):
+              keep_work=False, cancel=None, effects=None, ai_editor=False, mosaic=None):
     """Make the vlog. `cancel` is an optional function; return True to stop."""
     t_start = time.time()
 
@@ -1632,6 +1632,11 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
     files = ffm.collect_inputs(inputs)
     if not files:
         raise ValueError("영상 파일을 찾지 못했어요.")
+    if mosaic:      # faces the user did not keep are pixelated in copies of the clips
+        from . import faces
+        swap = faces.blur_copies(files, mosaic.get("keep"), mosaic.get("drop"), progress, cancel)
+        _chk()
+        files = [swap.get(f, f) for f in files]
     _log(progress, 0.01, f"영상 {len(files)}개 확인 중")
     clips = []
     unreadable = []

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QProgressBar, QPushButton, QSizePolicy, QSplitter, QVBoxLayout,
-                               QWidget)
+                               QWidget, QDialog, QDialogButtonBox)
 
 from . import editor, ffm, music, orient, styles
 from .paths import BASE, BGM_DIR, OUT_DIR, WORK_DIR
@@ -319,6 +319,144 @@ def paths_from_mime(md):
 
 
 # ------------------------------------------------------------------ main window
+class FaceScanWorker(QThread):
+    progress = Signal(float, str)
+    done = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, paths):
+        super().__init__()
+        self.paths = paths
+        self.stop = False
+
+    def run(self):
+        try:
+            from . import faces
+            self.done.emit(faces.scan(self.paths, lambda f, m: self.progress.emit(f, m), lambda: self.stop))
+        except Exception as e:
+            traceback.print_exc()
+            self.failed.emit(str(e)[-800:])
+
+
+class FacePicker(QDialog):
+    """Two lists: faces kept / faces hidden. Clicking a face moves it to the other list.
+    Kept faces can be remembered (next time they are kept without asking)."""
+
+    def __init__(self, groups, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("얼굴 모자이크: 놔둘 사람 고르기")
+        self.resize(900, 640)
+        self.groups = {g["id"]: g for g in groups}
+        lay = QVBoxLayout(self)
+        tip = QLabel("얼굴을 누르면 반대쪽으로 옮겨져요. 같은 사람이 옆얼굴·마스크 때문에 두세 칸으로 나뉠 수 있어요.\n"
+                     "놔둘 얼굴에서 체크한 사람은 기억해서 다음부터 묻지 않아요.")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+        row = QHBoxLayout()
+        self.keep = self._list()
+        self.hide = self._list()
+        for title, lst in (("놔둘 얼굴", self.keep), ("모자이크할 얼굴", self.hide)):
+            col = QVBoxLayout()
+            col.addWidget(QLabel(f"<b>{title}</b>"))
+            col.addWidget(lst)
+            row.addLayout(col)
+        lay.addLayout(row)
+        for g in groups:
+            it = QListWidgetItem(QIcon(QPixmap(g["thumb"])), "기억함" if g["remembered"] else f"{g['n']}번 나옴")
+            it.setData(Qt.UserRole, g["id"])
+            (self.keep if g["remembered"] else self.hide).addItem(it)
+            self._style(it, self.keep if g["remembered"] else self.hide, g["remembered"])
+        self.keep.itemClicked.connect(self._keep_clicked)
+        self.hide.itemClicked.connect(lambda it: self._move(it, self.hide, self.keep))
+        bottom = QHBoxLayout()
+        mem = QPushButton("기억한 얼굴 관리")
+        mem.clicked.connect(self.manage)
+        bottom.addWidget(mem)
+        bottom.addStretch(1)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("이대로 만들기")
+        bb.button(QDialogButtonBox.Cancel).setText("취소")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        bottom.addWidget(bb)
+        lay.addLayout(bottom)
+
+    def _list(self):
+        lst = QListWidget()
+        lst.setViewMode(QListWidget.IconMode)
+        lst.setIconSize(QSize(96, 96))
+        lst.setResizeMode(QListWidget.Adjust)
+        lst.setMovement(QListWidget.Static)
+        lst.setSpacing(6)
+        return lst
+
+    def _style(self, it, lst, checked=False):
+        g = self.groups[it.data(Qt.UserRole)]
+        if lst is self.keep:
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+            it.setData(Qt.UserRole + 1, it.checkState())
+            it.setText("기억함" if g["remembered"] else f"기억하기 · {g['n']}번")
+            it.setToolTip("체크하면 얼굴 기억하기")
+        else:
+            it.setFlags(it.flags() & ~Qt.ItemIsUserCheckable)
+            it.setData(Qt.CheckStateRole, None)
+            it.setToolTip("")
+            it.setText(f"{g['n']}번 나옴")
+
+    def _keep_clicked(self, it):
+        # a click on the little box only (re)sets 'remember'; a click on the face moves it
+        if it.checkState() != it.data(Qt.UserRole + 1):
+            it.setData(Qt.UserRole + 1, it.checkState())
+            return
+        self._move(it, self.keep, self.hide)
+
+    def _move(self, it, src, dst):
+        row = src.row(it)
+        if row < 0:
+            return
+        src.takeItem(row)
+        dst.addItem(it)
+        self._style(it, dst, False)
+
+    def result_groups(self):
+        """(kept groups, hidden groups, kept groups to remember)"""
+        keep, rem, hide = [], [], []
+        for i in range(self.keep.count()):
+            it = self.keep.item(i)
+            g = self.groups[it.data(Qt.UserRole)]
+            keep.append(g)
+            if it.checkState() == Qt.Checked and not g["remembered"]:
+                rem.append(g)
+        for i in range(self.hide.count()):
+            hide.append(self.groups[self.hide.item(i).data(Qt.UserRole)])
+        return keep, hide, rem
+
+    def manage(self):
+        from . import faces
+        d = QDialog(self)
+        d.setWindowTitle("기억한 얼굴")
+        d.resize(600, 420)
+        lay = QVBoxLayout(d)
+        lay.addWidget(QLabel("지울 얼굴을 고르고 '지우기'를 누르세요. 얼굴 정보는 이 컴퓨터에만 있어요."))
+        lst = self._list()
+        lst.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        for fid, _e, thumb in faces.load_memory():
+            it = QListWidgetItem(QIcon(QPixmap(thumb)), "")
+            it.setData(Qt.UserRole, fid)
+            lst.addItem(it)
+        lay.addWidget(lst)
+        btn = QPushButton("지우기")
+
+        def rm():
+            for it in lst.selectedItems():
+                faces.forget(it.data(Qt.UserRole))
+                lst.takeItem(lst.row(it))
+        btn.clicked.connect(rm)
+        lay.addWidget(btn)
+        d.exec()
+
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -503,6 +641,9 @@ class Main(QMainWindow):
         self.autoplay.setToolTip("영상이 다 만들어지면 자동으로 열어서 틀어줘요. 끄면 '완성 영상 보기' 버튼으로 열 수 있어요.")
         self.autoplay.setChecked(_pref("autoplay", True))
         self.autoplay.toggled.connect(lambda v: _set_pref("autoplay", bool(v)))
+        self.mosaic = QCheckBox("얼굴 모자이크")
+        self.mosaic.setToolTip("만들기 전에 영상 속 얼굴을 보여 드려요. 놔둘 사람만 고르면 나머지 얼굴은 가려요.")
+        chk3_extra = self.mosaic
         chk2 = QHBoxLayout()
         for c in (self.moments, self.cards, self.chips, self.stamp, self.autoplay):
             chk2.addWidget(c)
@@ -518,6 +659,7 @@ class Main(QMainWindow):
         self.ai_key_btn.clicked.connect(self.set_ai_key)
         chk3.addWidget(self.ai)
         chk3.addWidget(self.ai_key_btn)
+        chk3.addWidget(chk3_extra)
         chk3.addStretch(1)
         f4.addRow(chk3)
         self.learn_note = QLabel("")
@@ -862,6 +1004,42 @@ class Main(QMainWindow):
         if not kw["inputs"]:
             QMessageBox.information(self, "VLog Maker", "먼저 영상을 넣어주세요.")
             return
+        if self.mosaic.isChecked() and "mosaic" not in kw:
+            self.go.setEnabled(False)
+            self.status.setText("영상 속 얼굴 찾는 중...")
+            self.t0 = time.time()
+            self.scan_worker = FaceScanWorker(kw["inputs"])
+            self.scan_worker.progress.connect(self.on_progress)
+            self.scan_worker.failed.connect(self.fail)
+            self.scan_worker.done.connect(lambda groups: self._picked(kw, groups))
+            self.scan_worker.start()
+            return
+        self._start(kw)
+
+    def _picked(self, kw, groups):
+        self.go.setEnabled(True)
+        if not groups:
+            self.status.setText("얼굴이 또렷하게 나온 장면이 없어요. 모자이크 없이 만들어요.")
+            kw["mosaic"] = None
+            self._start(kw)
+            return
+        dlg = FacePicker(groups, self)
+        if dlg.exec() != QDialog.Accepted:
+            self.status.setText("취소했어요.")
+            self.bar.setValue(0)
+            return
+        keep, hide, rem = dlg.result_groups()
+        from . import faces
+        if rem:
+            faces.remember(rem)
+        mem = [e for _i, e, _t in faces.load_memory()]
+        import numpy as np
+        ke = [g["embs"] for g in keep] + mem
+        kw["mosaic"] = dict(keep=np.concatenate(ke) if ke else np.zeros((0, 128), np.float32),
+                            drop=np.concatenate([g["embs"] for g in hide]) if hide else np.zeros((0, 128), np.float32))
+        self._start(kw)
+
+    def _start(self, kw):
         self.go.setEnabled(False)
         self.again_btn.setEnabled(False)
         self.bar.setValue(0)

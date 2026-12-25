@@ -1,0 +1,320 @@
+"""Face mosaic: hide everyone except the people the user chose to keep.
+
+Flow (desktop app):
+  1. scan(paths)  -> face groups found in these videos (one group ~ one person; the same person
+                     can be split into a few groups: side face, mask...)
+  2. the user picks which groups to keep (remembered faces are kept without asking)
+  3. blur_copies(paths, keep) -> pixelated copies of the videos, used for the edit
+
+Face data stays on this PC (작업/얼굴기억.npz). Models: YuNet (finding faces, already used for
+rotation) + SFace (comparing faces, OpenCV Zoo, downloaded on first use).
+"""
+import hashlib
+import json
+import os
+import subprocess
+import threading
+import urllib.request
+
+import numpy as np
+
+from . import ffm, orient
+from .paths import BASE, WORK_DIR
+
+YU = os.path.join(BASE, "models", "face_yunet.onnx")
+SF = os.path.join(BASE, "models", "face_sface.onnx")
+SF_URL = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+          "face_recognition_sface/face_recognition_sface_2021dec.onnx")
+SF_SHA = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+MEMORY = os.path.join(WORK_DIR, "얼굴기억.npz")
+OUT_DIR = os.path.join(WORK_DIR, "모자이크")
+THUMBS = os.path.join(WORK_DIR, "얼굴사진")
+SAME = 0.40          # SFace cosine: same person at or above this (OpenCV's own threshold is 0.363)
+_lock = threading.Lock()
+
+
+def ensure_model(progress=None):
+    if os.path.exists(SF):
+        return True
+    try:
+        if progress:
+            progress(0.02, "얼굴 비교 부품 받는 중 (처음 한 번, 37MB)")
+        tmp = SF + ".part"
+        urllib.request.urlretrieve(SF_URL, tmp)
+        with open(tmp, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != SF_SHA:
+                os.remove(tmp)
+                return False
+        os.replace(tmp, SF)
+        return True
+    except Exception:
+        return False
+
+
+def available():
+    try:
+        import cv2
+        return os.path.exists(YU) and hasattr(cv2, "FaceRecognizerSF")
+    except Exception:
+        return False
+
+
+class _Eye:
+    def __init__(self):
+        import cv2
+        self.cv2 = cv2
+        self.rec = cv2.FaceRecognizerSF.create(SF, "")
+        self.det = None
+
+    def detect(self, img, thr=0.6):
+        h, w = img.shape[:2]
+        if self.det is None or self.det.getInputSize() != (w, h):
+            self.det = self.cv2.FaceDetectorYN.create(YU, "", (w, h), thr, 0.3, 500)
+        self.det.setScoreThreshold(thr)
+        _, f = self.det.detect(img)
+        return [] if f is None else [x for x in f if x[2] >= 14]
+
+    def emb(self, img, f):
+        e = self.rec.feature(self.rec.alignCrop(img, f))[0]
+        return e / (np.linalg.norm(e) + 1e-9)
+
+    def thumb(self, img, f, size=112):
+        x, y, w, h = [int(v) for v in f[:4]]
+        m = int(w * 0.35)
+        H, W = img.shape[:2]
+        crop = img[max(0, y - m):min(H, y + h + m), max(0, x - m):min(W, x + w + m)]
+        return self.cv2.resize(crop, (size, size)) if crop.size else np.zeros((size, size, 3), np.uint8)
+
+
+def _frames(path, fps, width=720):
+    """Upright frames (rotation applied) at `fps`, scaled to `width` on the short side."""
+    import cv2
+    cap = cv2.VideoCapture(path)
+    ok, im = cap.read()
+    cap.release()
+    if not ok:
+        return
+    h, w = im.shape[:2]
+    W = width if w <= h else int(round(width * w / h / 2)) * 2
+    H = int(round(h * W / w / 2)) * 2
+    p = subprocess.Popen([ffm.ffmpeg_bin(), "-v", "error", "-i", path, "-vf", f"fps={fps},scale={W}:{H}",
+                          "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
+    i = 0
+    try:
+        while True:
+            b = p.stdout.read(W * H * 3)
+            if len(b) < W * H * 3:
+                break
+            yield i / fps, np.frombuffer(b, np.uint8).reshape(H, W, 3)
+            i += 1
+    finally:
+        p.stdout.close()
+        p.wait()
+
+
+def _iou(a, b):
+    ax, ay, aw, ah = a[:4]
+    bx, by, bw, bh = b[:4]
+    x1, y1, x2, y2 = max(ax, bx), max(ay, by), min(ax + aw, bx + bw), min(ay + ah, by + bh)
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    return inter / (aw * ah + bw * bh - inter + 1e-6)
+
+
+def _tracks(dets, gap):
+    """Follow faces through the frames: [{'f': [(frame index, face)]}]."""
+    tracks = []
+    for i in sorted(dets):
+        for f in dets[i]:
+            best = None
+            for tr in tracks:
+                li, lf = tr["f"][-1]
+                if 0 < i - li <= gap and _iou(lf, f) > 0.2 and (best is None or _iou(lf, f) > best[0]):
+                    best = (_iou(lf, f), tr)
+            if best:
+                best[1]["f"].append((i, f))
+            else:
+                tracks.append(dict(f=[(i, f)]))
+    return tracks
+
+
+# ---------------------------------------------------------------- memory (this PC only)
+def load_memory():
+    """[(id, embeddings array, thumbnail path)] of faces the user asked to remember."""
+    try:
+        d = np.load(MEMORY, allow_pickle=False)
+        meta = json.loads(str(d["meta"]))
+        return [(m["id"], d[m["id"]], m["thumb"]) for m in meta]
+    except Exception:
+        return []
+
+
+def save_memory(items):
+    os.makedirs(WORK_DIR, exist_ok=True)
+    arrays = {i: np.asarray(e, np.float32) for i, e, _t in items}
+    meta = json.dumps([dict(id=i, thumb=t) for i, _e, t in items], ensure_ascii=False)
+    with _lock:
+        np.savez(MEMORY, meta=np.array(meta), **arrays)
+
+
+def remember(groups):
+    items = load_memory()
+    for g in groups:
+        gid = "p" + hashlib.md5(g["emb"].tobytes()).hexdigest()[:10]
+        items.append((gid, g["embs"][:40], g["thumb"]))
+    save_memory(items)
+
+
+def forget(face_id):
+    items = [x for x in load_memory() if x[0] != face_id]
+    save_memory(items)
+    return items
+
+
+def _remembered_sim(e, memory):
+    return max([float((m @ e).max()) for _i, m, _t in memory] or [0.0])
+
+
+# ---------------------------------------------------------------- 1. scan
+def scan(paths, progress=None, cancel=None):
+    """Face groups in these videos: [{'id', 'thumb' (jpg path), 'n' (how often seen),
+    'emb' (mean), 'embs', 'remembered' (bool)}], most seen first."""
+    import cv2
+    if not ensure_model(progress):
+        raise RuntimeError("얼굴 비교 부품을 받지 못했어요. 인터넷 연결을 확인해 주세요.")
+    eye = _Eye()
+    os.makedirs(THUMBS, exist_ok=True)
+    faces = []           # (embedding, thumbnail, clarity)
+    for k, p in enumerate(paths):
+        if cancel and cancel():
+            return []
+        if progress:
+            progress(0.05 + 0.9 * k / max(1, len(paths)), f"얼굴 찾는 중 {k + 1}/{len(paths)}")
+        dets, info = {}, {}       # info[(i, j)] = (embedding or None, thumbnail or None)
+        for i, (_t, img) in enumerate(_frames(p, 2)):
+            dets[i] = eye.detect(img, 0.6)
+            for j, f in enumerate(dets[i]):
+                clear = f[14] >= 0.8 and f[2] >= 36
+                info[(i, j)] = (eye.emb(img, f) if clear else None, eye.thumb(img, f) if clear else None)
+        index = {(i, id(f)): j for i, d in dets.items() for j, f in enumerate(d)}
+        for tr in _tracks(dets, 2):
+            if len(tr["f"]) < 2 or max(f[14] for _i, f in tr["f"]) < 0.75:
+                continue          # a flicker (hand, toy, pattern)
+            got = [(f, info[(i, index[(i, id(f))])]) for i, f in tr["f"]]
+            got = [(f, e, th) for f, (e, th) in got if e is not None]
+            if not got:
+                continue          # never seen clearly: decided by size when blurring
+            es = [e for _f, e, _th in got]
+            best = max(got, key=lambda x: x[0][14] * x[0][2])
+            faces.append((np.mean(es, 0), best[2], es))
+    groups = []
+    for e, th, es in faces:
+        e = e / (np.linalg.norm(e) + 1e-9)
+        best = None
+        for g in groups:
+            s = float(g["emb"] @ e)
+            if s > 0.45 and (best is None or s > best[0]):
+                best = (s, g)
+        if best:
+            g = best[1]
+            g["embs"] += es
+            g["n"] += 1
+            v = np.mean(g["embs"], 0)
+            g["emb"] = v / (np.linalg.norm(v) + 1e-9)
+        else:
+            groups.append(dict(emb=e, embs=list(es), n=1, th=th))
+    memory = load_memory()
+    out = []
+    for k, g in enumerate(sorted(groups, key=lambda g: -g["n"])):
+        path = os.path.join(THUMBS, f"g{k}.jpg")
+        cv2.imwrite(path, g["th"])
+        out.append(dict(id=f"g{k}", thumb=path, n=g["n"], emb=g["emb"], embs=np.array(g["embs"], np.float32),
+                        remembered=_remembered_sim(g["emb"], memory) >= SAME + 0.05))
+    return out
+
+
+# ---------------------------------------------------------------- 3. blur
+def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
+    """Pixelated copies (same file names, in 작업/모자이크/<key>/) of the videos where somebody
+    must be hidden; {original path: copy path}. Kept: faces like `keep_embs` (the chosen and the
+    remembered). Hidden: everybody else; a face never seen clearly is hidden when small."""
+    import cv2
+    ensure_model(progress)
+    eye = _Eye()
+    keep = np.asarray(keep_embs, np.float32).reshape(-1, 128)
+    drop = np.asarray(drop_embs, np.float32).reshape(-1, 128)
+    key = hashlib.md5(keep.round(2).tobytes() + drop.round(2).tobytes()).hexdigest()[:10]
+    out_dir = os.path.join(OUT_DIR, key)
+    os.makedirs(out_dir, exist_ok=True)
+    result = {}
+    for k, p in enumerate(paths):
+        if cancel and cancel():
+            break
+        dst = os.path.join(out_dir, os.path.basename(p))
+        if os.path.exists(dst):
+            result[p] = dst
+            continue
+        if progress:
+            progress(0.02 + 0.08 * k / max(1, len(paths)), f"얼굴 가리는 중 {k + 1}/{len(paths)}")
+        c = ffm.probe(p)
+        fps = min(30.0, c.fps or 30.0)
+        step = max(1, int(round(fps / 10)))
+        # pass 1: find and follow faces (10 per second), compare the clear ones
+        dets, embs, W, H, nfr = {}, {}, 0, 0, 0
+        for n, (_t, img) in enumerate(_frames(p, fps, width=1080)):
+            H, W = img.shape[:2]
+            nfr = n + 1
+            if n % step:
+                continue
+            dets[n] = eye.detect(img, 0.6)
+            for f in dets[n]:
+                if f[14] >= 0.8 and f[2] >= 36:
+                    embs[(n, id(f))] = eye.emb(img, f)
+        if not nfr:
+            continue
+        hide = []
+        for tr in _tracks(dets, step * 3):
+            if len(tr["f"]) < 4 or max(f[14] for _i, f in tr["f"]) < 0.7:
+                continue
+            es = [embs[(i, id(f))] for i, f in tr["f"] if (i, id(f)) in embs]
+            if es:
+                sk = max(float((keep @ e).max()) if len(keep) else 0.0 for e in es)
+                sd = max(float((drop @ e).max()) if len(drop) else 0.0 for e in es)
+                kept = sk >= SAME and sk >= sd - 0.02
+            else:
+                kept = float(np.median([f[2] for _i, f in tr["f"]])) / W >= 0.12
+            if not kept:
+                hide.append(tr)
+        if not hide:
+            continue                     # nobody to hide: the original is used
+        # pass 2: pixelate them
+        tmp = dst + ".part.mp4"
+        enc = subprocess.Popen([ffm.ffmpeg_bin(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24",
+                                "-s", f"{W}x{H}", "-r", f"{fps:.3f}", "-i", "-", "-i", p,
+                                "-map", "0:v", "-map", "1:a?", "-map_metadata", "1", "-c:v", "libx264",
+                                "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "copy",
+                                "-shortest", tmp], stdin=subprocess.PIPE)
+        for n, (_t, im0) in enumerate(_frames(p, fps, width=1080)):
+            im = im0.copy()
+            for tr in hide:
+                fs = tr["f"]
+                if n < fs[0][0] - step or n > fs[-1][0] + step:
+                    continue
+                prev = max([x for x in fs if x[0] <= n] or [fs[0]], key=lambda x: x[0])
+                nxt = min([x for x in fs if x[0] >= n] or [fs[-1]], key=lambda x: x[0])
+                a = 0 if nxt[0] == prev[0] else (n - prev[0]) / (nxt[0] - prev[0])
+                x, y, w, h = [(1 - a) * u + a * v for u, v in zip(prev[1][:4], nxt[1][:4])]
+                x0, y0 = int(max(0, x - w * 0.35)), int(max(0, y - h * 0.35))
+                x1, y1 = int(min(W, x + w * 1.35)), int(min(H, y + h * 1.35))
+                if x1 - x0 < 4 or y1 - y0 < 4:
+                    continue
+                b = max(4, (x1 - x0) // 9)
+                roi = cv2.resize(im[y0:y1, x0:x1], (max(1, (x1 - x0) // b), max(1, (y1 - y0) // b)),
+                                 interpolation=cv2.INTER_AREA)
+                im[y0:y1, x0:x1] = cv2.resize(roi, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
+            enc.stdin.write(im.tobytes())
+        enc.stdin.close()
+        enc.wait()
+        if enc.returncode == 0:
+            os.replace(tmp, dst)
+            result[p] = dst
+    return result

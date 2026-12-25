@@ -9,3 +9,4 @@ dist/
 음악/
 models/clip_vision_q.onnx*
 models/yamnet.onnx*
+models/face_sface.onnx
