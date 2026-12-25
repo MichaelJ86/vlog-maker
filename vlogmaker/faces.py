@@ -29,7 +29,7 @@ SF_SHA = "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
 MEMORY = os.path.join(WORK_DIR, "얼굴기억.npz")
 OUT_DIR = os.path.join(WORK_DIR, "모자이크")
 THUMBS = os.path.join(WORK_DIR, "얼굴사진")
-MERGE = 0.45
+MERGE = 0.52
 SAME = 0.40          # SFace cosine: same person at or above this (OpenCV's own threshold is 0.363)
 _lock = threading.Lock()
 
@@ -178,7 +178,9 @@ def remember(groups):
     items = load_memory()
     for g in groups:
         gid = "p" + hashlib.md5(g["emb"].tobytes()).hexdigest()[:10]
-        items.append((gid, g["embs"][:40], g["thumb"]))
+        side = g.get("extra", [])[:12]                 # side views folded in from small boxes
+        main = g["embs"][:len(g["embs"]) - len(g.get("extra", []))]
+        items.append((gid, main[:40 - len(side)] + side, g["thumb"]))
     save_memory(items)
 
 
