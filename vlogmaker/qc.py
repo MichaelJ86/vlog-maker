@@ -51,11 +51,18 @@ def check_plan(info, st=None):
         share = diss / max(1, len(inside))
         rule("cuts", _band(share, 0, 0.25, 0.5), f"겹쳐 흐려지는 전환이 많아요 ({share:.0%}, 기준 25% 이하)",
              round(share, 3))
-        lens = sorted(s["length"] for s in body if not s.get("talk")) or sorted(s["length"] for s in body)
+        # jump cuts inside one talking scene (pauses cut out) are one scene, not several shots
+        scenes = []
+        for x in body:
+            if x.get("piece") and scenes:
+                scenes[-1] = dict(scenes[-1], length=scenes[-1]["length"] + x["length"])
+            else:
+                scenes.append(dict(x))
+        lens = sorted(x["length"] for x in scenes if not x.get("talk")) or sorted(x["length"] for x in scenes)
         med = lens[len(lens) // 2]
         rule("shot_len", _band(med, 3.5, 6.5, 3), f"장면 길이 중간값 {med:.1f}초 (기준 3.5~6.5초)", med)
         # a conversation kept whole (question -> answer) may run longer on purpose
-        long_ = sum(1 for x in body if x["length"] > 9 and not x.get("talk")) / len(lens)
+        long_ = sum(1 for x in scenes if x["length"] > 9 and not x.get("talk")) / len(lens)
         rule("long_shots", _band(long_, 0, 0.12, 0.3), f"9초 넘게 늘어지는 장면이 {long_:.0%}", round(long_, 3))
         cap = sum(s["length"] if s.get("caption") else sum(q[1] - q[0] for q in s.get("quotes") or [])
                   for s in body) / max(1e-6, sum(s["length"] for s in body))

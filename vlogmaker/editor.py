@@ -77,7 +77,8 @@ class Seg:
                     quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
                     caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None),
                     hook=getattr(self, "hook", False),
-                    talk_kept=getattr(self, "talk_kept", None), talk=getattr(self, "talk", False))
+                    talk_kept=getattr(self, "talk_kept", None), talk=getattr(self, "talk", False),
+                    piece=getattr(self, "talk_piece", False))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -374,6 +375,45 @@ def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=20.0
         if not drop:
             final.append(g)
     return final
+
+
+def _trim_talk(segs, wait=0.8, pad=0.2, min_total=4.0):
+    """걍밍경-style: inside a talking scene the empty pauses are cut out (jump cuts in the same
+    shot), so a scene can stay on longer without dragging. Only pauses longer than `wait` s
+    between heard sounds go; every word stays. Pieces under 1 s are not made (the pause stays)."""
+    from . import subs
+    out = []
+    for g in segs:
+        if g.kind != "body" or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0 \
+                or not subs.TALK.get(g.clip.path) or g.punch is not None:
+            out.append(g)
+            continue
+        a0, b0 = g.start, g.start + g.src_len
+        spans = [(max(a, a0), min(b, b0)) for a, b in _speech_spans(g.clip, ("speech", "laugh", "scream", "cry", "cheer"))
+                 if b > a0 and a < b0]
+        if len(spans) < 2:
+            out.append(g)
+            continue
+        keep, cur = [], a0
+        for (a, b), (c, d) in zip(spans, spans[1:]):
+            if c - b > wait and b + pad - cur >= 1.0 and b0 - (c - pad) >= 1.0:
+                keep.append((cur, b + pad))
+                cur = c - pad
+        keep.append((cur, b0))
+        if len(keep) < 2 or sum(y - x for x, y in keep) < min_total:
+            out.append(g)
+            continue
+        g.out_len = keep[0][1] - g.start
+        out.append(g)
+        for x, y in keep[1:]:
+            h = Seg(g.clip, x, y - x, "body")
+            h.trans = ("cut", CUT)
+            h.orig_volume = g.orig_volume
+            h.zoom = 0.0
+            h.talk_piece = True
+            h.talk = getattr(g, "talk", False)
+            out.append(h)
+    return out
 
 
 def _make_splits(body, rng, beat, gap=4):
@@ -1910,6 +1950,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         segs = _keep_answers(segs, max_add=12.0 if include_all else min(10.0, target * 0.12),
                              max_piece=20.0 if include_all else min(20.0, max(7.0, target * 0.2)),
                              min_shot=float(st.get("min_shot", 0) or 0))
+    if st.get("talk_trim"):
+        segs = _trim_talk(segs, wait=float(st["talk_trim"]), min_total=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
         if g.kind == "body":
