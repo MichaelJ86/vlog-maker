@@ -331,21 +331,36 @@ def _kept(es, keep, drop):
     return bool(good.sum() >= need and np.median(sk) >= SAME - 0.04)
 
 
-def _linked_verdict(tr, tracks, verdict, gap):
-    """Verdict of a clearly judged track that this one continues (or that continues this one)."""
+def _unsure(es, keep, drop):
+    """Too little to tell who it is: few clear views, none close to anybody hidden."""
+    if not len(keep) or len(es) > 3:
+        return False
+    sd = max([float((drop @ e).max()) for e in es] if len(drop) else [0.0])
+    sk = max(float((keep @ e).max()) for e in es)
+    return sd < SAME + 0.05 and sk >= SAME - 0.15
+
+
+def _linked_verdict(tr, tracks, verdict, gap, big_gap=0, W=0):
+    """Verdict of a clearly judged track that this one continues (or that continues this one).
+    A big face (close to the camera) may bridge a longer gap: a child looking down or hiding
+    behind a hand for a few seconds is still the same child at the same spot."""
     fs, fe = tr["f"][0], tr["f"][-1]
+    big = W and max(f[2] for _i, f in tr["f"]) >= 0.14 * W
     best = None
     for k, o in enumerate(tracks):
         if o is tr or verdict.get(k) is None:
             continue
         for (ia, fa), (ib, fb) in ((o["f"][-1], fs), (fe, o["f"][0])):
-            if 0 < ib - ia <= gap:
+            lim, far = (gap, 1.5)
+            if big and fa[2] >= 0.14 * W and fb[2] >= 0.14 * W and 0.6 <= fa[2] / fb[2] <= 1.7:
+                lim, far = (max(gap, big_gap), 2.2)
+            if 0 < ib - ia <= lim:
                 ca = (fa[0] + fa[2] / 2, fa[1] + fa[3] / 2)
                 cb = (fb[0] + fb[2] / 2, fb[1] + fb[3] / 2)
                 d = np.hypot(ca[0] - cb[0], ca[1] - cb[1]) / max(fa[2], fb[2])
-                if d <= 1.5 and (best is None or d < best[0]):
-                    best = (d, verdict[k])
-    return best[1] if best else False
+                if d <= far and (best is None or (ib - ia, d) < best[0]):
+                    best = ((ib - ia, d), verdict[k])
+    return best[1] if best else None
 
 
 def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
@@ -397,12 +412,27 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
         verdict = {}
         for k2, tr in enumerate(tracks):
             es = [embs[(i, id(f))] for i, f in tr["f"] if (i, id(f)) in embs]
-            verdict[k2] = _kept(es, keep, drop) if es else None
-        # a face seen only unclearly (far away, turned) takes the verdict of a clearly seen face
-        # it continues from (same place within a second); otherwise it is hidden: privacy first
+            if not es:
+                verdict[k2] = None
+            else:
+                verdict[k2] = _kept(es, keep, drop)
+                if not verdict[k2] and _unsure(es, keep, drop):
+                    verdict[k2] = None          # two blurry looks are not proof of a stranger
+        # a face seen only unclearly (far away, turned, looking down) takes the verdict of a
+        # clearly seen face it continues from (same spot; up to 3 s for a big close face);
+        # chains of unclear pieces are followed; anything still unknown is hidden: privacy first
+        unknown = [k2 for k2 in verdict if verdict[k2] is None]
+        for _round in range(4):
+            got = {}
+            for k2 in unknown:
+                v = _linked_verdict(tracks[k2], tracks, verdict, step * 12, step * 30, W)
+                if v is not None:
+                    got[k2] = v
+            if not got:
+                break
+            verdict.update(got)
+            unknown = [k2 for k2 in unknown if k2 not in got]
         for k2, tr in enumerate(tracks):
-            if verdict[k2] is None:
-                verdict[k2] = _linked_verdict(tr, tracks, verdict, step * 12)
             if not verdict[k2]:
                 hide.append(tr)
         if not hide:
