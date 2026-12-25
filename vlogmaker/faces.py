@@ -220,25 +220,42 @@ def scan(paths, progress=None, cancel=None):
             got = [(f, e, th) for f, (e, th) in got if e is not None]
             if not got:
                 continue          # never seen clearly: decided by size when blurring
-            es = [e for _f, e, _th in got]
-            best = max(got, key=lambda x: x[0][14] * x[0][2])
-            faces.append((np.mean(es, 0), best[2], es))
+            # a track can jump from one person to another (two kids side by side): keep the views
+            # that agree with the track's own centre, the rest become their own entries
+            E = np.array([e for _f, e, _th in got])
+            med = E[int(np.argmax((E @ E.T).sum(1)))]
+            sims = E @ med
+            parts = [[x for x, s_ in zip(got, sims) if s_ >= 0.5], [x for x, s_ in zip(got, sims) if s_ < 0.5]]
+            for part in parts:
+                if not part:
+                    continue
+                es = [e for _f, e, _th in part]
+                m = np.mean(es, 0)
+                m = m / (np.linalg.norm(m) + 1e-9)
+                # the picture shown for this face: the clearest view that looks most like the rest
+                best = max(part, key=lambda x: float(x[1] @ m) * 2 + x[0][14] + min(1.0, x[0][2] / 120))
+                faces.append((m, best[2], es, best[1]))
     groups = []
-    for e, th, es in faces:
-        e = e / (np.linalg.norm(e) + 1e-9)
+    for e, th, es, the in faces:
         best = None
         for g in groups:
             s = float(g["emb"] @ e)
-            if s > 0.45 and (best is None or s > best[0]):
+            if s > 0.5 and (best is None or s > best[0]):
                 best = (s, g)
         if best:
             g = best[1]
             g["embs"] += es
             g["n"] += 1
+            g["views"].append((th, the))
             v = np.mean(g["embs"], 0)
             g["emb"] = v / (np.linalg.norm(v) + 1e-9)
         else:
-            groups.append(dict(emb=e, embs=list(es), n=1, th=th))
+            groups.append(dict(emb=e, embs=list(es), n=1, th=th, views=[(th, the)]))
+    for g in groups:
+        # only views that really look like the group stand for it (no stray classmate in the son's box)
+        E = np.array(g["embs"])
+        g["embs"] = [x for x in g["embs"] if float(x @ g["emb"]) >= 0.45] or g["embs"]
+        g["th"] = max(g["views"], key=lambda v: float(v[1] @ g["emb"]))[0]
     memory = load_memory()
     out = []
     for k, g in enumerate(sorted(groups, key=lambda g: -g["n"])):
@@ -250,6 +267,18 @@ def scan(paths, progress=None, cancel=None):
 
 
 # ---------------------------------------------------------------- 3. blur
+def _face_like(f):
+    x, y, w, h = f[:4]
+    le, re_, no, ml, mr = f[4:6], f[6:8], f[8:10], f[10:12], f[12:14]
+    eye = float(np.hypot(*(re_ - le)))
+    if not (0.25 * w <= eye <= 0.8 * w):
+        return False
+    ey, my = (le[1] + re_[1]) / 2, (ml[1] + mr[1]) / 2
+    if not (ey < no[1] < my) or my - ey < 0.2 * h:
+        return False
+    return 0.6 <= h / max(1.0, w) <= 1.8
+
+
 def _kept(es, keep, drop):
     """Keep a face only when it looks like a kept person again and again, not in one lucky frame:
     at least half of its clear views must be closer to a kept face than to anyone hidden."""
@@ -257,7 +286,7 @@ def _kept(es, keep, drop):
         return False
     sk = np.array([float((keep @ e).max()) for e in es])
     sd = np.array([float((drop @ e).max()) if len(drop) else 0.0 for e in es])
-    good = (sk >= SAME) & (sk >= sd + 0.03)
+    good = (sk >= SAME + 0.03) & (sk >= sd + 0.03)
     need = 1 if len(es) == 1 else max(2, int(np.ceil(len(es) * 0.5)))
     return bool(good.sum() >= need and np.median(sk) >= SAME - 0.04)
 
@@ -318,7 +347,10 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
         if not nfr:
             continue
         hide = []
-        tracks = [tr for tr in _tracks(dets, step * 10) if len(tr["f"]) >= 2 and max(f[14] for _i, f in tr["f"]) >= 0.7]
+        # every face counts, even one seen for a moment; but it must look like a face
+        # (eyes level and apart, nose below them, mouth below that): no wheels, spoons or trees
+        tracks = [tr for tr in _tracks(dets, step * 10)
+                  if any(f[14] >= (0.7 if len(tr["f"]) >= 2 else 0.8) and _face_like(f) for _i, f in tr["f"])]
         verdict = {}
         for k2, tr in enumerate(tracks):
             es = [embs[(i, id(f))] for i, f in tr["f"] if (i, id(f)) in embs]
@@ -343,8 +375,8 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
             im = im0.copy()
             for tr in hide:
                 fs = tr["f"]
-                if n < fs[0][0] - step or n > fs[-1][0] + step:
-                    continue
+                if n < fs[0][0] - step * 3 or n > fs[-1][0] + step * 3:
+                    continue          # held a little before and after, so the cover does not flicker off
                 prev = max([x for x in fs if x[0] <= n] or [fs[0]], key=lambda x: x[0])
                 nxt = min([x for x in fs if x[0] >= n] or [fs[-1]], key=lambda x: x[0])
                 a = 0 if nxt[0] == prev[0] else (n - prev[0]) / (nxt[0] - prev[0])

@@ -43,11 +43,19 @@ def main():
                  embs=np.array([g["embs"] for g in groups], dtype=object), allow_pickle=True)
         print("groups:", [(g["id"], g["n"]) for g in groups])
         return
-    keep_ids = {int(x) for x in sys.argv[2].split(",") if x.strip()}
-    vids = sys.argv[3:]
+    # ids may come as "0,1,3" or (PowerShell splits commas) as separate words: take every number
+    args = sys.argv[2:]
+    keep_ids, vids = set(), []
+    for x in args:
+        parts = [p for p in x.replace(",", " ").split() if p]
+        if parts and all(p.isdigit() for p in parts):
+            keep_ids |= {int(p) for p in parts}
+        else:
+            vids.append(x)
     z = np.load(os.path.join(OUT, "그룹.npz"), allow_pickle=True)
-    keep = [e for i, e in zip(z["ids"], z["embs"]) if int(i) in keep_ids]
-    drop = [e for i, e in zip(z["ids"], z["embs"]) if int(i) not in keep_ids]
+    num = [int(str(i).lstrip("g")) for i in z["ids"]]        # ids are g0, g1, ... (the sheet shows them)
+    keep = [e for i, e in zip(num, z["embs"]) if i in keep_ids]
+    drop = [e for i, e in zip(num, z["embs"]) if i not in keep_ids]
     keep = np.concatenate(keep) if keep else np.zeros((0, 128), np.float32)
     drop = np.concatenate(drop) if drop else np.zeros((0, 128), np.float32)
     res = faces.blur_copies(vids, keep, drop, lambda f, m: print(m, flush=True))
