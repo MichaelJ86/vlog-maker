@@ -71,11 +71,35 @@ def available():
         return False
 
 
-def _detector(w, h):
+class _NoFaces:
+    """Stands in when the face model cannot be opened: no faces, nothing stops."""
+    def setInputSize(self, size):
+        pass
+
+    def detect(self, img):
+        return 0, None
+
+
+def _open_detector(w, h):
     import cv2
+    # OpenCV on Windows cannot open a file path with Korean letters in it (F:\브이로그메이커\...),
+    # so the model is handed over as bytes; a plain path is the fallback
+    try:
+        with open(_MODEL, "rb") as f:
+            buf = np.frombuffer(f.read(), np.uint8)
+        return cv2.FaceDetectorYN.create("onnx", buf, np.zeros(0, np.uint8), (w, h), 0.75, 0.3, 50)
+    except Exception:
+        pass
+    try:
+        return cv2.FaceDetectorYN.create(_MODEL, "", (w, h), 0.75, 0.3, 50)
+    except Exception:
+        return _NoFaces()
+
+
+def _detector(w, h):
     d = getattr(_tls, "det", None)
     if d is None:
-        d = cv2.FaceDetectorYN.create(_MODEL, "", (w, h), 0.75, 0.3, 50)
+        d = _open_detector(w, h)
         _tls.det = d
     d.setInputSize((w, h))
     return d

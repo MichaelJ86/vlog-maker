@@ -78,7 +78,8 @@ def _session():
             _net["sess"] = lambda x: s.run(None, {name: x})[0]
         except Exception:
             import cv2
-            n = cv2.dnn.readNetFromONNX(MODEL)
+            with open(MODEL, "rb") as f:          # bytes: OpenCV cannot open Korean paths on Windows
+                n = cv2.dnn.readNetFromONNX(np.frombuffer(f.read(), np.uint8))
 
             def run(x):
                 n.setInput(x)
@@ -261,6 +262,13 @@ def _smile_score(crop):
 
 
 def visible_smile(clip, t):
+    try:
+        return _visible_smile(clip, t)
+    except Exception:
+        return False
+
+
+def _visible_smile(clip, t):
     """Is a face on screen clearly laughing around t? (a laugh can be heard from behind the camera
     while the child on screen is busy with homework: then '꺄르르' would be wrong).
     Needs both: a wide mouth (face landmarks) and a laughing face (CLIP on the face crop).

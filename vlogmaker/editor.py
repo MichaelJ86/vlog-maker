@@ -75,7 +75,8 @@ class Seg:
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
                     design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
                     quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
-                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None))
+                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None),
+                    talk_kept=getattr(self, "talk_kept", None))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -237,6 +238,96 @@ def _add_slowmo(body, beat, need_reason=False):
         g.orig_volume = 0.0
 
 
+def _split_crop(clip, s, e, keep):
+    """Where to cut a pane out of this clip so every face stays whole: the crop offset as a
+    fraction (0 = top / left, 0.5 = centre), or None when the faces cannot all fit
+    (a singer's head cut off at the top of the pane is worse than no split at all).
+    `keep` = the part of the frame a pane shows along the cut direction (0-1)."""
+    from . import scene
+    if not orient.available():
+        return 0.5
+    spans = []
+    for f in (0.2, 0.5, 0.8):
+        fr = scene._grab(clip, s + (e - s) * f, size=480)
+        if fr is None:
+            continue
+        h, w = fr.shape[:2]
+        det = orient._detector(w, h)
+        det.setInputSize((w, h))
+        _n, faces = det.detect(fr)
+        vert = h >= w
+        for r in (faces if faces is not None else []):
+            x, y, bw, bh = (float(v) for v in r[:4])
+            if bw < w * 0.05:
+                continue
+            if vert:      # head and hair above the box, chin below it
+                spans.append(((y - 0.45 * bh) / h, (y + 1.2 * bh) / h))
+            else:
+                spans.append(((x - 0.3 * bw) / w, (x + 1.3 * bw) / w))
+    if not spans:
+        return 0.5
+    lo = max(0.0, min(a for a, _ in spans))
+    hi = min(1.0, max(b for _, b in spans))
+    if hi - lo > keep:
+        return None
+    start = min(max((lo + hi) / 2 - keep / 2, 0.0), 1.0 - keep)      # window start, 0..1-keep
+    return start / (1.0 - keep) if keep < 1 else 0.5
+
+
+def _keep_answers(segs, max_add=6.0, gap=1.5, min_shot=2.0):
+    """A shot must not end right after a question with the answer cut off. When someone is
+    talking at the cut and another utterance starts within `gap` s, the shot runs on to the end of
+    that reply (at most max_add s longer, never stopping mid-line). A later shot of the same clip
+    that would overlap is moved on or dropped."""
+    from . import subs
+    out = []
+    for k, g in enumerate(segs):
+        talk = subs.TALK.get(g.clip.path) if g.kind == "body" else None
+        if not talk or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0:
+            out.append(g)
+            continue
+        end = g.start + g.src_len
+        new_end = end
+        for _ in range(3):        # question -> answer -> a short follow-up at most
+            cur = [x for x in talk if x[0] < new_end - 0.2 and x[1] > new_end - 1.5]
+            if not cur:
+                break
+            line_end = max(x[1] for x in cur)
+            nxt = [x for x in talk if line_end - 0.1 <= x[0] <= line_end + gap and x[1] > new_end]
+            cand = max([line_end] + [x[1] for x in nxt])
+            if cand <= new_end + 0.05:
+                break
+            if cand > end + max_add:      # never stop in the middle of a line: then keep the last whole one
+                if line_end <= end + max_add and line_end > new_end:
+                    new_end = line_end
+                break
+            new_end = cand
+        if new_end <= end + 0.05:
+            out.append(g)
+            continue
+        new_end = min(new_end + 0.35, end + max_add, g.clip.duration - 0.25)
+        if new_end > end + 0.3:
+            g.out_len += new_end - end
+            g.talk_kept = round(new_end - end, 2)
+        out.append(g)
+    # later shots of the same clip must not show the same moment twice
+    final = []
+    for g in out:
+        clash = None
+        for f in final[-3:]:
+            if f.kind == "body" and g.kind == "body" and f.clip is g.clip and f.layout == "single" \
+                    and g.layout == "single" and g.start < f.start + f.src_len and g.start >= f.start:
+                clash = f
+        if clash is not None:
+            cut = clash.start + clash.src_len - g.start
+            if g.src_len - cut < max(2.0, min_shot):
+                continue
+            g.start += cut
+            g.out_len -= cut / g.speed
+        final.append(g)
+    return final
+
+
 def _make_splits(body, rng, beat, gap=4):
     """Two short clips filmed back-to-back at the same place -> one split-screen shot."""
     out, last_split, i = [], -9, 0
@@ -252,8 +343,17 @@ def _make_splits(body, rng, beat, gap=4):
         if ok:
             L = min(max(a.out_len, b.out_len), b.clip.duration - b.start - 0.15,
                     a.clip.duration - a.start - 0.15)
+            crops = None
             if L >= 2 * beat:
+                try:
+                    keep = 0.5 if a.clip.portrait else 0.6
+                    crops = (_split_crop(a.clip, a.start, a.start + L, keep),
+                             _split_crop(b.clip, b.start, b.start + L, keep))
+                except Exception:
+                    crops = (0.5, 0.5)
+            if L >= 2 * beat and None not in crops:
                 a.layout = "split"
+                a.crop_f = crops
                 a.speed, a.blend = 1.0, False
                 a.clip2, a.start2 = b.clip, b.start
                 a.out_len = float(L)
@@ -738,6 +838,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
                     if g.punch < 0.4:
                         g.punch, g.punch_kind = None, None
             out_body.append(card)
+            if g.chip and any(ch.isdigit() for ch in g.chip) and "일" in g.chip:
+                g.chip = None         # the card already says the date: no second '10월 10일' on top
             g.chapter = False
             g.trans = ("dissolve", 0.45)
         out_body.append(g)
@@ -832,8 +934,12 @@ def _look(st, clip):
     return look
 
 
-def _cover(W, H):
-    return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+def _cover(W, H, f=0.5):
+    """Scale to cover W x H and crop; f = where the crop sits (0 top/left, 0.5 centre, 1 bottom/right)."""
+    if abs(f - 0.5) < 1e-3:
+        return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+    return (f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:x='(iw-{W})*{f:.3f}':y='(ih-{H})*{f:.3f}'")
 
 
 def _fit_source(clip, W, H, speed_f="", pad=1.0):
@@ -879,7 +985,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[bgc]")
         for k, c in ((0, g.clip), (1, g.clip2)):
             fc.append(f"[{k}:v]{orient.vf(c)}fps={FPS}:start_time=0,tpad=stop_mode=clone:stop_duration={g.handle + 0.6:.2f},"
-                      f"{_cover(pw, ph)},{_exposure_filter(c)}{st['grade']}[p{k}]")
+                      f"{_cover(pw, ph, getattr(g, 'crop_f', (0.5, 0.5))[k])},{_exposure_filter(c)}{st['grade']}[p{k}]")
         fc.append(f"[bgc][p0]overlay=0:0[s0];[s0][p1]overlay={pos2}:eval=frame[s1]")
         look = ""
         if st.get("vignette"):
@@ -1745,6 +1851,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             pass
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
+    if st.get("keep_answers", True):
+        segs = _keep_answers(segs, min_shot=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
         if g.kind == "body":
@@ -1910,7 +2018,10 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 label = None
                 if tm.date() != sit_state.get("day"):
                     hl = _hol(tm.date())
-                    label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
+                    if not (g.kind == "body" and g.chapter):     # the chapter label already shows the date
+                        label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
+                    elif hl:
+                        label = hl
                     sit_state["day"] = tm.date()
                 sk = getattr(g, "scene", None)
                 if sk in VAR_SITU and sk != sit_state.get("scene") and not (

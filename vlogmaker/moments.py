@@ -271,7 +271,8 @@ def scene_of(g, holiday_name=None):
     # stickers and effects follow this too: only a scene the picture clearly shows
     if lab not in ("cake", "birthday") and _strict_scene(g)[0] != lab:
         return None
-    if lab == "birthday" and holiday_name in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
+    if lab == "birthday" and (holiday_name in ("크리스마스", "이브", "설날", "추석", "새해", "연말")
+                              or not _birthday_heard(g)):
         lab = "cake"
     return lab
 
@@ -362,6 +363,20 @@ def _window(c, key, s, e, step):
     return m[i0:i1] if i0 < len(m) else None
 
 
+_CLOTHES = {"hanbok", "santa_costume", "halloween"}
+
+
+def _birthday_heard(g, said=None):
+    """A cake is not a birthday: only call it one when '생일' was heard in this clip."""
+    if said and "생일" in said:
+        return True
+    try:
+        from . import subs
+        return any("생일" in x[2] for x in subs.HEARD.get(g.clip.path, []))
+    except Exception:
+        return False
+
+
 def _strict_scene(g):
     """Scene key only when the picture clearly shows it (captions must never guess)."""
     try:
@@ -376,6 +391,8 @@ def _strict_scene(g):
         return None, 0.0
     k, p = ks[0], pr[ks[0]]
     p2 = pr[ks[1]] if len(ks) > 1 else 0.0
+    if k in _CLOTHES and p < 0.75:
+        return None, p        # a fluffy jacket read as a hanbok: clothes need a very clear picture
     if p >= 0.55 or (p >= 0.4 and p >= 3.0 * p2):
         return k, p
     return None, p
@@ -410,7 +427,7 @@ def _mom_line(g, c, new_day, hol, said, pick, grade=None, first=False):
         hol = None
     if sc == "birthday" and hol in ("크리스마스", "이브", "설날", "추석", "새해", "연말"):
         sc = "cake"                               # a holiday cake, not a birthday
-    if sc in ("birthday", "cake") and said and "생일" not in said and not hol:
+    if sc == "birthday" and not _birthday_heard(g, said):
         sc = "cake"
     # 1. what was said
     for words, lines in SAID:
@@ -492,8 +509,16 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
 
     late = {"on": False}
 
+    recent = _recent_load()
+
     def pick(cands):
         free = [x for x in cands if x not in used_lines]
+        if tone == "variety":     # mom's inner voice "(빗소리 좋다..)" does not fit a variety show
+            free = [x for x in free if not x.startswith("(") and not x.rstrip("~").endswith("..")]
+        if len(free) > 1 and recent:      # the same line video after video gets old: least recent first
+            age = {x: (recent.index(x) if x in recent else -1) for x in free}
+            fresh = [x for x in free if age[x] < 0]
+            free = fresh or [min(free, key=lambda x: -age[x])]
         if late["on"]:      # the place was already on screen: no "we've arrived" lines
             free = [x for x in free if not any(w in x for w in ARRIVE_WORDS)]
         if not free:
@@ -587,7 +612,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
                 if hol and hol in HOLIDAY:
                     line = pick(HOLIDAY[hol])
                     src = "holiday" if line else None
-                elif theme and not (theme == "birthday" and hol):
+                elif theme and not (theme == "birthday" and (hol or not _birthday_heard(g))):
                     line = pick(SCENE_DAY[theme])
                     src = "day" if line else None
             if not line and getattr(g, "punch", None) is None:
@@ -595,7 +620,7 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
                 s_, e_ = g.start, g.start + g.src_len
                 mot = _window(c, "motion", s_, e_, step)
                 kind = None
-                if sound.heard(c, "laugh", s_, e_) and sc not in NO_LAUGH:
+                if sound.heard(c, "laugh", s_, e_) and sc not in NO_LAUGH and _laugh_seen(c, s_, e_):
                     kind = "laugh"
                 elif sound.heard(c, "run", s_, e_) and mot is not None and len(mot) and float(np.mean(mot)) > 9:
                     kind = "action"
@@ -612,4 +637,44 @@ def add(segs, rng, step, heard=None, every=16.0, tone="family", birth_year=None)
             g.auto_caption = True
             last_t = t0
             out += 1
+    _recent_save(recent, used_lines)
     return out
+
+
+_RECENT_MAX = 120
+
+
+def _recent_file():
+    from .paths import WORK_DIR
+    return os.path.join(WORK_DIR, "최근자막.json")
+
+
+def _recent_load():
+    """Lines used in earlier videos, newest first."""
+    import json
+    try:
+        with open(_recent_file(), encoding="utf-8") as f:
+            return list(json.load(f))[:_RECENT_MAX]
+    except Exception:
+        return []
+
+
+def _recent_save(recent, used):
+    import json
+    new = list(used) + [x for x in recent if x not in used]
+    try:
+        os.makedirs(os.path.dirname(_recent_file()), exist_ok=True)
+        with open(_recent_file(), "w", encoding="utf-8") as f:
+            json.dump(new[:_RECENT_MAX], f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def _laugh_seen(c, s, e):
+    """Laughter is heard AND a face on screen is clearly laughing at that moment."""
+    try:
+        from . import scene, sound
+        hit = sound.peak(c, ("laugh",), s, e)
+        return bool(hit) and scene.visible_smile(c, hit[1])
+    except Exception:
+        return False
