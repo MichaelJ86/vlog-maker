@@ -274,57 +274,97 @@ def _split_crop(clip, s, e, keep):
     return start / (1.0 - keep) if keep < 1 else 0.5
 
 
-def _keep_answers(segs, max_add=6.0, gap=1.5, min_shot=2.0):
-    """A shot must not end right after a question with the answer cut off. When someone is
-    talking at the cut and another utterance starts within `gap` s, the shot runs on to the end of
-    that reply (at most max_add s longer, never stopping mid-line). A later shot of the same clip
-    that would overlap is moved on or dropped."""
+def _speech_spans(clip):
+    """Merged [(start, end)] of when anyone talks: every heard utterance (clear or not) plus the
+    sound model's speech frames (a shy child's quiet answer is often not written down)."""
+    from . import subs, sound
+    spans = [tuple(x) for x in subs.TALK.get(clip.path, [])]
+    v = (getattr(clip, "sound", None) or {}).get("speech") or []
+    spans += [(i * sound.HOP, (i + 1) * sound.HOP) for i, p in enumerate(v) if p >= sound.THRESH["speech"]]
+    spans.sort()
+    out = []
+    for a, b in spans:
+        if out and a <= out[-1][1] + 0.3:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=9.0):
+    """A shot must not end in the middle of a conversation: a question or a remark, then the
+    answer, is one piece ("say it - silence - say it again - the child's reply"). When real words
+    are heard at the cut, the shot runs on through the exchange (talk that follows within
+    `turn_gap` s) up to max_add s of extra talk, never stopping mid-line. Long silences inside the
+    added part are cut out (jump cuts in the same scene), so the wait does not drag.
+    A later shot of the same clip that would overlap is moved on or dropped."""
     from . import subs
     out = []
-    for k, g in enumerate(segs):
-        talk = subs.TALK.get(g.clip.path) if g.kind == "body" else None
-        if not talk or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0:
+    for g in segs:
+        words = subs.TALK.get(g.clip.path) if g.kind == "body" else None
+        if not words or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0:
             out.append(g)
             continue
         end = g.start + g.src_len
-        new_end = end
-        for _ in range(3):        # question -> answer -> a short follow-up at most
-            cur = [x for x in talk if x[0] < new_end - 0.2 and x[1] > new_end - 1.5]
-            if not cur:
+        if not any(a < end and b > end - 1.5 for a, b in words):
+            out.append(g)            # nobody is saying anything at the cut
+            continue
+        spans = _speech_spans(g.clip)
+        # the talk that is going on at the cut, then whatever follows within turn_gap;
+        # long waits inside are cut out, and no piece grows past max_piece seconds
+        pieces, p0, last, added = [], g.start, end, 0.0
+        for a, b in spans:
+            if b <= end - 1.5:
+                continue
+            if a > last + turn_gap:
                 break
-            line_end = max(x[1] for x in cur)
-            nxt = [x for x in talk if line_end - 0.1 <= x[0] <= line_end + gap and x[1] > new_end]
-            cand = max([line_end] + [x[1] for x in nxt])
-            if cand <= new_end + 0.05:
-                break
-            if cand > end + max_add:      # never stop in the middle of a line: then keep the last whole one
-                if line_end <= end + max_add and line_end > new_end:
-                    new_end = line_end
-                break
-            new_end = cand
-        if new_end <= end + 0.05:
+            if a > last + 1.6 and a > end:            # a long wait: cut it out, start a new piece
+                if a - 0.25 + 0.35 < b:
+                    pieces.append((p0, last + 0.25))
+                    p0 = a - 0.25
+            take = max(0.0, b - max(a, end))
+            if added + take > max_add or b + 0.35 - p0 > max_piece:
+                break                                  # never stop in the middle of a line
+            added += take
+            last = max(last, b)
+        new_end = min(last + 0.35, g.clip.duration - 0.25)
+        if new_end <= end + 0.3:
             out.append(g)
             continue
-        new_end = min(new_end + 0.35, end + max_add, g.clip.duration - 0.25)
-        if new_end > end + 0.3:
-            g.out_len += new_end - end
-            g.talk_kept = round(new_end - end, 2)
-        out.append(g)
+        pieces.append((p0, new_end))
+        pieces = [(a, min(b, new_end)) for a, b in pieces if min(b, new_end) - a >= 1.0] or [(g.start, new_end)]
+        g.talk_kept = round(new_end - end, 2)
+        first = True
+        for a, b in pieces:
+            if first:
+                g.out_len = (b - g.start) / g.speed
+                out.append(g)
+                first = False
+                continue
+            h = Seg(g.clip, a, b - a, "body")
+            h.trans = ("cut", CUT)
+            h.orig_volume = g.orig_volume
+            h.zoom = g.zoom
+            h.talk_piece = True
+            out.append(h)
     # later shots of the same clip must not show the same moment twice
     final = []
     for g in out:
-        clash = None
-        for f in final[-3:]:
-            if f.kind == "body" and g.kind == "body" and f.clip is g.clip and f.layout == "single" \
-                    and g.layout == "single" and g.start < f.start + f.src_len and g.start >= f.start:
-                clash = f
-        if clash is not None:
-            cut = clash.start + clash.src_len - g.start
-            if g.src_len - cut < max(2.0, min_shot):
-                continue
-            g.start += cut
-            g.out_len -= cut / g.speed
-        final.append(g)
+        if g.kind != "body" or g.layout != "single" or getattr(g, "talk_piece", False):
+            final.append(g)
+            continue
+        drop = False
+        for f in final[-4:]:
+            if f.kind == "body" and f.clip is g.clip and f.layout == "single" \
+                    and g.start < f.start + f.src_len and g.start + g.src_len > f.start:
+                cut = f.start + f.src_len - g.start
+                if g.start < f.start or g.src_len - cut < max(2.0, min_shot):
+                    drop = True
+                    break
+                g.start += cut
+                g.out_len -= cut / g.speed
+        if not drop:
+            final.append(g)
     return final
 
 
@@ -1852,7 +1892,8 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
     if st.get("keep_answers", True):
-        segs = _keep_answers(segs, min_shot=float(st.get("min_shot", 0) or 0))
+        segs = _keep_answers(segs, max_add=12.0 if include_all else 8.0,
+                             min_shot=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
         if g.kind == "body":
