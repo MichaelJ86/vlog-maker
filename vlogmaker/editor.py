@@ -75,7 +75,8 @@ class Seg:
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
                     design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
                     quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
-                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None))
+                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None),
+                    hook=getattr(self, "hook", False))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -466,6 +467,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
 
     # ---- title shot: calm, sharp moment
     title_len = 2.6 if short else max(3.2, st["title_beats"] * beat)
+    if st.get("title_sec") and not short:      # a cold open has a fixed length
+        title_len = float(st["title_sec"])
     best = None
     teaser_spans = {}
     for g in teaser:
@@ -497,7 +500,9 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     title_seg = None
     if best:
         title_seg = Seg(best[1], best[2], title_len, "title")
-        title_seg.orig_volume = st["teaser_orig_volume"]
+        title_seg.orig_volume = st.get("title_orig_volume", st["teaser_orig_volume"])
+        # a cold open (no collage, the title sits on a lively moment with its sound) is content
+        title_seg.hook = st.get("title_pick") == "fun" and not teaser
         title_seg.zoom = st["push_in"] * 1.2
         title_seg.trans = ("dissolve", 0.6)
         if not teaser:
@@ -1850,7 +1855,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 p = text.chapter_label(os.path.join(wd, f"chap_{i}.png"), W, H, st, a, b)
                 g.overlays.append((p, 0.3, min(g.out_len, 3.2), True))
             for qi, (q0, q1, qt) in enumerate(g.quotes):
-                p = text.caption(os.path.join(wd, f"quote_{i}_{qi}.png"), W, H, st, qt)
+                p = text.caption(os.path.join(wd, f"quote_{i}_{qi}.png"), W, H, st, qt, st.get("quote_color"))
                 g.overlays.append((p, q0, q1, True))
             if g.caption:
                 p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)

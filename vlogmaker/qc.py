@@ -83,7 +83,7 @@ def check_plan(info, st=None):
          round(cards, 3))
     opening = 0.0
     for s in segs:
-        if s.get("kind") in ("body", "teaser"):
+        if s.get("kind") in ("body", "teaser") or s.get("hook"):
             break
         opening += s["length"]
     rule("opening", _band(opening, 0, 4.0, 5), f"본 영상이 시작되기까지 {opening:.1f}초 (기준 4초 이하)",

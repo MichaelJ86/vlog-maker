@@ -475,7 +475,7 @@ def date_stamp(path, w, h, st, s_text):
 _EMPH = re.compile(r"\*([^*]+)\*")
 
 
-def caption(path, w, h, st, text):
+def caption(path, w, h, st, text, color=None):
     """Bottom caption. Words wrapped in *stars* are drawn bigger in the accent colour."""
     s = _scale(w, h)
     c = Canvas(w, h)
@@ -536,7 +536,7 @@ def caption(path, w, h, st, text):
         x = (w - total) / 2
         for p, e in ln:
             f = big if e else base
-            c.text((x, y0 + i * lh), p, f, st.get("caption_accent") or st["accent"] if e else st["caption_color"],
+            c.text((x, y0 + i * lh), p, f, st.get("caption_accent") or st["accent"] if e else (color or st["caption_color"]),
                    anchor="ls", shadow=0 if box else float(st.get("caption_shadow", 0.75)),
                    stroke=max(1, int(st.get("caption_stroke", 2) * s)) if st.get("caption_outline") else 0,
                    stroke_fill=st.get("caption_stroke_color", "#000000"))

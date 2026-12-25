@@ -52,6 +52,10 @@ LOOKS = {
     # 엄마취향: soft warm film, pastel, low contrast, creamy skin
     "soft_film": dict(contrast=0.94, lift=0.035, shoulder=0.965, sat=0.88, vib=0.10, warm=0.035,
                       split=(0.012, 0.018), green_to_olive=0.035, skin_keep=0.6, exposure=1.03),
+    # 엄마취향 (걍밍경 feel): warm, softer contrast, lower saturation, like a film photo,
+    # but kept brighter than the reference so a child's face never goes dark
+    "warm_film": dict(contrast=0.92, lift=0.045, shoulder=0.955, sat=0.82, vib=0.06, warm=0.05,
+                      split=(0.018, 0.024), green_to_olive=0.05, skin_keep=0.65, exposure=1.02),
     # 아들자랑: clean and bright, lively but natural colour
     "clean_bright": dict(contrast=1.04, lift=0.012, shoulder=0.985, sat=0.97, vib=0.16, warm=0.0,
                          split=(0.004, 0.008), green_to_olive=0.0, skin_keep=0.7, exposure=1.04),

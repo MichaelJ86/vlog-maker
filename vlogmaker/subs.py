@@ -176,7 +176,7 @@ def add_auto_subtitles(segs, wd, W, H, st, progress=None):
                 if len(t) > 40:
                     t = t[:38] + "…"
                 n += 1
-                png = text.caption(os.path.join(wd, f"auto_{n}.png"), W, H, st, t)
+                png = text.caption(os.path.join(wd, f"auto_{n}.png"), W, H, st, t, st.get("quote_color"))
                 g.overlays.append((png, s2 - a, e2 - a, True))
     return n
 
