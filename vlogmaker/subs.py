@@ -130,12 +130,15 @@ def heard_for(segs, progress=None):
 def _hear_paths(paths, db, progress=None):
     import json
     from . import orient
+    import time
     out = {}
+    t0, done = time.time(), 0
     for i, path in enumerate(paths):
         key = orient._key(path) + "|v4"
         if key not in db:
             if progress:
-                progress(0.3, f"말소리 알아듣는 중 {i + 1}/{len(paths)}")
+                progress(0.1, f"말소리 알아듣는 중 {i + 1}/{len(paths)}" + _left(t0, done, len(paths) - i + done))
+            done += 1
             try:
                 db[key] = [list(x) for x in transcribe(path, None)]
             except Exception:
@@ -197,15 +200,39 @@ def sure_lines(clips, progress=None):
             db = json.load(f)
     except Exception:
         db = {}
+    import time
+    dur = {c.path: c.duration for c in clips}
     heard = _hear_paths([c.path for c in clips if c.has_audio], db, progress)
     out = {}
+    t0, n = time.time(), len(heard)
     for i, (path, lines) in enumerate(heard.items()):
         cands = quote_candidates(lines)
         if cands:
             if progress:
-                progress(0.12, f"확실히 들린 말 확인 중 {i + 1}/{len(heard)}")
-            out[path] = verify(path, cands)
+                progress(0.12, f"확실히 들린 말 확인 중 {i + 1}/{n}" + _left(t0, i, n))
+            # an edit shows only a few lines per clip, so check the clearest ones first and stop
+            # once there are enough: every line on screen is still heard twice
+            want = 3 + int(dur.get(path, 0) // 30)
+            cands = sorted(cands, key=lambda x: -_conf_of(lines, x))
+            out[path] = sorted(verify(path, cands, want=want, max_try=want * 2), key=lambda x: x[0])
     return out
+
+
+def _conf_of(lines, cand):
+    for x in lines:
+        if abs(x[0] - cand[0]) < 0.01 and len(x) > 7:
+            return x[6] + 0.5 * x[7]
+    return 0.0
+
+
+def _left(t0, i, n):
+    """' (이 단계 약 N분 남음)' from how long the done items took; '' until there is enough to tell."""
+    import time
+    el = time.time() - t0
+    if i < 2 or el < 20:
+        return ""
+    left = el / i * (n - i)
+    return f" (이 단계 약 {int(left // 60) + 1}분 남음)" if left > 60 else " (이 단계 곧 끝나요)"
 
 
 import re as _re
@@ -263,7 +290,7 @@ def _check_ear():
     return _check_model
 
 
-def verify(path, cands, progress=None):
+def verify(path, cands, progress=None, want=None, max_try=None):
     """Hear each candidate again with a bigger model; keep it only when both agree.
     Two different ears agreeing on the same words = we can put them on screen."""
     import difflib
@@ -279,10 +306,15 @@ def verify(path, cands, progress=None):
     except Exception:
         db = {}
     base = orient._key(path) + "|" + CHECK_MODEL
-    out, dirty = [], False
+    out, dirty, tried = [], False, 0
     for s, e, t in cands:
+        if want and len(out) >= want:
+            break
         k = f"{base}|{s:.2f}|{e:.2f}"
         if k not in db:
+            if max_try and tried >= max_try:
+                continue          # cached ones are still free to use
+            tried += 1
             try:
                 raw = ffm.pipe(["-ss", f"{max(0, s - 0.35):.2f}", "-t", f"{e - s + 0.7:.2f}", "-i", path,
                                 "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"])

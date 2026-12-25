@@ -878,7 +878,7 @@ class Main(QMainWindow):
         self.bar.setValue(int(f * 1000))
         el = time.time() - self.t0
         eta = ""
-        if f > 0.05 and el > 20:
+        if f > 0.15 and el > 20 and "남음" not in m and "곧 끝나요" not in m:
             left = el * (1 - f) / f
             eta = f"  (약 {int(left // 60) + 1}분 남음)" if left > 60 else "  (곧 끝나요)"
         self.status.setText(m + eta)
