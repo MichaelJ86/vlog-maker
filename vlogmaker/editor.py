@@ -300,6 +300,10 @@ def _add_punches(body, gap=3, kinds=("laugh", "cheer")):
         kind, tm = hit
         if kind == "laugh" and sound.level(g.clip, "cry", tm - 0.5, tm + 0.5) > sound.level(g.clip, "laugh", tm - 0.5, tm + 0.5):
             continue          # crying, not laughing
+        if kind == "laugh":
+            from . import scene
+            if not scene.visible_smile(g.clip, tm):
+                continue      # heard, but nobody on screen is laughing (homework face + 꺄르르 = wrong)
         g.punch = max(0.3, tm - g.start - 0.15)
         g.punch_kind = kind
         last = k

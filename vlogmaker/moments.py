@@ -301,7 +301,7 @@ VAR_MOOD = {
 # 예능 상황 자막: what is clearly going on (only for scenes the picture clearly shows)
 VAR_SITU = {
     "claw_machine": "인형뽑기 미션", "air_hockey": "에어하키 대결", "arcade": "오락실 입성",
-    "arcade_basketball": "농구 슛 대결", "racing_game": "레이싱 대결", "bowling": "볼링 대결",
+    "arcade_basketball": "농구 슛 대결", "racing_game": "레이싱 대결", "kiddie_ride": "놀이기구 타기", "bowling": "볼링 대결",
     "birthday": "생일 파티 현장", "cake": "케이크 타임", "gifts": "선물 개봉식", "christmas": "크리스마스 현장",
     "meal": "식사 시간", "restaurant": "맛집 탐방", "bbq": "고기 파티", "pizza": "피자 파티",
     "noodles": "면치기 타임", "ice_cream": "아이스크림 타임", "dessert": "디저트 타임", "cooking": "요리 대결",

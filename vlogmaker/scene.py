@@ -20,7 +20,7 @@ MODEL = os.path.join(BASE, "models", "clip_vision_q.onnx")
 LABELS = os.path.join(BASE, "models", "scene_labels.npz")
 URL = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model_quantized.onnx"
 _FILE = os.path.join(WORK_DIR, "장면기록.json")
-VERSION = 8
+VERSION = 9
 _lock = threading.Lock()
 _run_lock = threading.Lock()
 _db = None
@@ -222,6 +222,84 @@ SEASONAL = {   # scenes that only make sense in these months
     "ice_skating": (10, 11, 12, 1, 2, 3), "sprinkler": (5, 6, 7, 8, 9), "valley": (5, 6, 7, 8, 9),
     "pool": (5, 6, 7, 8, 9), "fireworks": (1, 5, 6, 7, 8, 9, 10, 12),
 }
+
+
+EXPR = os.path.join(BASE, "models", "expr_labels.npz")
+
+
+def _grab(clip, t, size=480):
+    """One frame (BGR, upright) at t seconds, or None."""
+    w, h = clip.width, clip.height
+    tw, th = (size, max(2, int(round(size * h / w / 2)) * 2)) if w >= h else \
+        (max(2, int(round(size * w / h / 2)) * 2), size)
+    try:
+        raw = ffm.pipe(["-ss", f"{max(0.0, t):.2f}", "-i", clip.path, "-an", "-frames:v", "1", "-vf",
+                        f"scale={tw}:{th},format=bgr24", "-f", "rawvideo", "-"])
+    except Exception:
+        return None
+    if len(raw) < tw * th * 3:
+        return None
+    fr = np.frombuffer(raw[:tw * th * 3], np.uint8).reshape(th, tw, 3)
+    k = {90: -1, 270: 1, 180: 2}.get(getattr(clip, "fix_rot", 0), 0)
+    return np.ascontiguousarray(np.rot90(fr, k))
+
+
+def _smile_score(crop):
+    z = _net.get("expr")
+    if z is None:
+        d = np.load(EXPR)
+        z = _net["expr"] = ([str(k) for k in d["keys"]], d["emb"].astype(np.float32))
+    keys, emb = z
+    x = _prep(crop)[None].astype(np.float32)
+    with _run_lock:
+        e = _session()(x)
+    e = e / np.linalg.norm(e, axis=1, keepdims=True)
+    lg = 100.0 * e @ emb.T
+    p = np.exp(lg - lg.max())
+    p /= p.sum()
+    return float(sum(p[0, i] for i, k in enumerate(keys) if k == "smile"))
+
+
+def visible_smile(clip, t):
+    """Is a face on screen clearly laughing around t? (a laugh can be heard from behind the camera
+    while the child on screen is busy with homework: then '꺄르르' would be wrong).
+    Needs both: a wide mouth (face landmarks) and a laughing face (CLIP on the face crop).
+    Unsure / no face / no models -> False."""
+    from . import orient
+    if not available() or not os.path.exists(EXPR) or not orient.available():
+        return False
+    key = f"{orient._key(clip.path)}|{getattr(clip, 'fix_rot', 0)}|smile1|{t:.1f}"
+    with _lock:
+        hit = _load().get(key)
+    if hit is None:
+        hit = False
+        for dt in (0.0, 0.35):
+            fr = _grab(clip, t + dt)
+            if fr is None:
+                continue
+            h, w = fr.shape[:2]
+            det = orient._detector(w, h)
+            det.setInputSize((w, h))
+            _n, faces = det.detect(fr)
+            for r in (faces if faces is not None else []):
+                x, y, bw, bh = r[:4]
+                if bw < w * 0.08 or r[14] < 0.8:
+                    continue
+                eye = float(np.linalg.norm(r[6:8] - r[4:6]))
+                mouth = float(np.linalg.norm(r[12:14] - r[10:12]))
+                if eye < 6 or mouth / eye < 0.8:
+                    continue
+                cx, cy, sz = x + bw / 2, y + bh / 2, max(bw, bh) * 1.5
+                crop = fr[int(max(0, cy - sz / 2)):int(min(h, cy + sz / 2)), int(max(0, cx - sz / 2)):int(min(w, cx + sz / 2))]
+                if crop.size and _smile_score(crop) >= 0.85:
+                    hit = True
+                    break
+            if hit:
+                break
+        with _lock:
+            _load()[key] = hit
+            _save()
+    return bool(hit)
 
 
 def label(clip, s=None, e=None, min_p=0.28, lead=1.8):
