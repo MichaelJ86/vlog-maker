@@ -51,7 +51,7 @@ def check_plan(info, st=None):
         share = diss / max(1, len(inside))
         rule("cuts", _band(share, 0, 0.25, 0.5), f"겹쳐 흐려지는 전환이 많아요 ({share:.0%}, 기준 25% 이하)",
              round(share, 3))
-        lens = sorted(s["length"] for s in body)
+        lens = sorted(s["length"] for s in body if not s.get("talk")) or sorted(s["length"] for s in body)
         med = lens[len(lens) // 2]
         rule("shot_len", _band(med, 3.5, 6.5, 3), f"장면 길이 중간값 {med:.1f}초 (기준 3.5~6.5초)", med)
         # a conversation kept whole (question -> answer) may run longer on purpose

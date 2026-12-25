@@ -295,7 +295,7 @@ def _speech_spans(clip, groups=("speech",)):
     return out
 
 
-def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=12.0, wait=3.0):
+def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=20.0, wait=3.0):
     """A shot must not end in the middle of a conversation: a question or a remark, then the
     answer, is one piece (say it - silence - say it again - the child's reply - the reaction).
     When real words are heard at the cut, the shot runs on through the exchange (voices, laughs,
@@ -1215,7 +1215,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         mix = (f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0," if len(parts) > 1 else
                f"{parts[0]}anull,")
         if getattr(g, "talk", False):     # a quiet child's answer: lift soft voices, keep peaks
-            mix += "dynaudnorm=f=150:g=9:p=0.9:m=5,"
+            mix += "dynaudnorm=f=150:g=9:p=0.9:m=5,alimiter=limit=0.7:level=false,"
         fc.append(f"{mix}afade=t=in:d={fin:.2f}:curve=qsin,"
                   f"afade=t=out:st={max(0, D - fout):.3f}:d={fout:.2f}:curve=qsin[aout]")
     else:
@@ -1901,7 +1901,9 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
     if st.get("keep_answers", True):
-        segs = _keep_answers(segs, max_add=12.0 if include_all else 10.0,
+        # a short reel has no room for a long exchange: only a quick reply is kept there
+        segs = _keep_answers(segs, max_add=12.0 if include_all else min(10.0, target * 0.12),
+                             max_piece=20.0 if include_all else min(20.0, max(7.0, target * 0.2)),
                              min_shot=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
@@ -2016,8 +2018,10 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 g.overlays.append((p, q0, q1, True))
             if g.caption:
                 p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)
+                # a conversation kept whole can run long: the line stays only as long as a normal shot
+                cap_end = min(g.out_len - 0.1, 5.5) if getattr(g, "talk", False) else g.out_len - 0.1
                 if fun:
-                    _pop_in(g, p, 0.2, g.out_len - 0.1, "pop")
+                    _pop_in(g, p, 0.2, cap_end, "pop")
                 else:
                     nxt = segs[i + 1] if i + 1 < len(segs) else None
                     if (st.get("caption_carry") and nxt is not None and g.out_len < 2.8 and nxt.kind == "body"
@@ -2027,7 +2031,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                         g.overlays.append((p, 0.25, g.out_len + g.handle, "in"))
                         nxt.overlays.append((p, 0.0, max(0.6, min(nxt.out_len - 0.2, 3.8 - g.out_len)), "out"))
                     else:
-                        g.overlays.append((p, 0.25, g.out_len - 0.2, True))
+                        g.overlays.append((p, 0.25, cap_end - 0.1, True))
             if g.kind == "body" and g.layout == "single" and (
                     fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")
                     or g.ai_effect not in (None, "none")):
