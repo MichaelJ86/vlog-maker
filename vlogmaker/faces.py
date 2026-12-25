@@ -59,17 +59,34 @@ def available():
         return False
 
 
+def _bytes(path):
+    with open(path, "rb") as f:
+        return np.frombuffer(f.read(), np.uint8)
+
+
+def _imwrite(path, img):
+    """cv2.imwrite fails on Korean paths on Windows: encode, then write with Python."""
+    import cv2
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if ok:
+        with open(path, "wb") as f:
+            f.write(buf.tobytes())
+    return ok
+
+
 class _Eye:
     def __init__(self):
         import cv2
         self.cv2 = cv2
-        self.rec = cv2.FaceRecognizerSF.create(SF, "")
+        # model files are handed over as bytes: OpenCV cannot open Korean paths on Windows
+        self.rec = cv2.FaceRecognizerSF.create("onnx", _bytes(SF), np.zeros(0, np.uint8))
+        self.yu = _bytes(YU)
         self.det = None
 
     def detect(self, img, thr=0.6):
         h, w = img.shape[:2]
         if self.det is None or self.det.getInputSize() != (w, h):
-            self.det = self.cv2.FaceDetectorYN.create(YU, "", (w, h), thr, 0.3, 500)
+            self.det = self.cv2.FaceDetectorYN.create("onnx", self.yu, np.zeros(0, np.uint8), (w, h), thr, 0.3, 500)
         self.det.setScoreThreshold(thr)
         _, f = self.det.detect(img)
         return [] if f is None else [x for x in f if x[2] >= 14]
@@ -226,13 +243,42 @@ def scan(paths, progress=None, cancel=None):
     out = []
     for k, g in enumerate(sorted(groups, key=lambda g: -g["n"])):
         path = os.path.join(THUMBS, f"g{k}.jpg")
-        cv2.imwrite(path, g["th"])
+        _imwrite(path, g["th"])
         out.append(dict(id=f"g{k}", thumb=path, n=g["n"], emb=g["emb"], embs=np.array(g["embs"], np.float32),
                         remembered=_remembered_sim(g["emb"], memory) >= SAME + 0.05))
     return out
 
 
 # ---------------------------------------------------------------- 3. blur
+def _kept(es, keep, drop):
+    """Keep a face only when it looks like a kept person again and again, not in one lucky frame:
+    at least half of its clear views must be closer to a kept face than to anyone hidden."""
+    if not len(keep):
+        return False
+    sk = np.array([float((keep @ e).max()) for e in es])
+    sd = np.array([float((drop @ e).max()) if len(drop) else 0.0 for e in es])
+    good = (sk >= SAME) & (sk >= sd + 0.03)
+    need = 1 if len(es) == 1 else max(2, int(np.ceil(len(es) * 0.5)))
+    return bool(good.sum() >= need and np.median(sk) >= SAME - 0.04)
+
+
+def _linked_verdict(tr, tracks, verdict, gap):
+    """Verdict of a clearly judged track that this one continues (or that continues this one)."""
+    fs, fe = tr["f"][0], tr["f"][-1]
+    best = None
+    for k, o in enumerate(tracks):
+        if o is tr or verdict.get(k) is None:
+            continue
+        for (ia, fa), (ib, fb) in ((o["f"][-1], fs), (fe, o["f"][0])):
+            if 0 < ib - ia <= gap:
+                ca = (fa[0] + fa[2] / 2, fa[1] + fa[3] / 2)
+                cb = (fb[0] + fb[2] / 2, fb[1] + fb[3] / 2)
+                d = np.hypot(ca[0] - cb[0], ca[1] - cb[1]) / max(fa[2], fb[2])
+                if d <= 1.5 and (best is None or d < best[0]):
+                    best = (d, verdict[k])
+    return best[1] if best else False
+
+
 def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
     """Pixelated copies (same file names, in 작업/모자이크/<key>/) of the videos where somebody
     must be hidden; {original path: copy path}. Kept: faces like `keep_embs` (the chosen and the
@@ -272,17 +318,17 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
         if not nfr:
             continue
         hide = []
-        for tr in _tracks(dets, step * 3):
-            if len(tr["f"]) < 4 or max(f[14] for _i, f in tr["f"]) < 0.7:
-                continue
+        tracks = [tr for tr in _tracks(dets, step * 10) if len(tr["f"]) >= 2 and max(f[14] for _i, f in tr["f"]) >= 0.7]
+        verdict = {}
+        for k2, tr in enumerate(tracks):
             es = [embs[(i, id(f))] for i, f in tr["f"] if (i, id(f)) in embs]
-            if es:
-                sk = max(float((keep @ e).max()) if len(keep) else 0.0 for e in es)
-                sd = max(float((drop @ e).max()) if len(drop) else 0.0 for e in es)
-                kept = sk >= SAME and sk >= sd - 0.02
-            else:
-                kept = float(np.median([f[2] for _i, f in tr["f"]])) / W >= 0.12
-            if not kept:
+            verdict[k2] = _kept(es, keep, drop) if es else None
+        # a face seen only unclearly (far away, turned) takes the verdict of a clearly seen face
+        # it continues from (same place within a second); otherwise it is hidden: privacy first
+        for k2, tr in enumerate(tracks):
+            if verdict[k2] is None:
+                verdict[k2] = _linked_verdict(tr, tracks, verdict, step * 12)
+            if not verdict[k2]:
                 hide.append(tr)
         if not hide:
             continue                     # nobody to hide: the original is used
