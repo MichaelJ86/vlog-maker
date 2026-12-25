@@ -235,9 +235,9 @@ def scan(paths, progress=None, cancel=None):
                 m = m / (np.linalg.norm(m) + 1e-9)
                 # the picture shown for this face: the clearest view that looks most like the rest
                 best = max(part, key=lambda x: float(x[1] @ m) * 2 + x[0][14] + min(1.0, x[0][2] / 120))
-                faces.append((m, best[2], es, best[1]))
+                faces.append((m, best[2], es, best[1], k))
     groups = []
-    for e, th, es, the in faces:
+    for e, th, es, the, vid in faces:
         best = None
         for g in groups:
             s = float(g["emb"] @ e)
@@ -248,10 +248,11 @@ def scan(paths, progress=None, cancel=None):
             g["embs"] += es
             g["n"] += 1
             g["views"].append((th, the))
+            g["vids"].add(vid)
             v = np.mean(g["embs"], 0)
             g["emb"] = v / (np.linalg.norm(v) + 1e-9)
         else:
-            groups.append(dict(emb=e, embs=list(es), n=1, th=th, views=[(th, the)]))
+            groups.append(dict(emb=e, embs=list(es), n=1, th=th, views=[(th, the)], vids={vid}, extra=[]))
     # side views and half-hidden faces split off as small boxes: fold a small box into a bigger
     # one when some of its views look clearly like that person (fewer boxes to tick, none missed)
     groups.sort(key=lambda g: -g["n"])
@@ -261,12 +262,14 @@ def scan(paths, progress=None, cancel=None):
         for big in groups:
             if big is small or id(big) in gone or big["n"] <= small["n"]:
                 continue
+            if not (small["vids"] & big["vids"]):
+                continue          # only within the same video: across videos look-alikes get mixed
             sim = float(np.max(np.array(small["embs"]) @ np.array(big["embs"]).T))
             if sim >= MERGE and (best is None or sim > best[0]):
                 best = (sim, big)
         if best:
             big = best[1]
-            big["embs"] += small["embs"]
+            big["extra"] += small["embs"]      # side views of this person: kept as they are
             big["n"] += small["n"]
             big["views"] += small["views"]
             gone.add(id(small))
@@ -274,7 +277,7 @@ def scan(paths, progress=None, cancel=None):
     for g in groups:
         # only views that really look like the group stand for it (no stray classmate in the son's box)
         E = np.array(g["embs"])
-        g["embs"] = [x for x in g["embs"] if float(x @ g["emb"]) >= 0.45] or g["embs"]
+        g["embs"] = ([x for x in g["embs"] if float(x @ g["emb"]) >= 0.45] or g["embs"]) + g["extra"]
         g["th"] = max(g["views"], key=lambda v: float(v[1] @ g["emb"]))[0]
     memory = load_memory()
     out = []
@@ -306,7 +309,7 @@ def _kept(es, keep, drop):
         return False
     sk = np.array([float((keep @ e).max()) for e in es])
     sd = np.array([float((drop @ e).max()) if len(drop) else 0.0 for e in es])
-    good = (sk >= SAME + 0.06) & (sk >= sd + 0.05)
+    good = (sk >= SAME + 0.1) & (sk >= sd + 0.05)
     need = 1 if len(es) == 1 else max(2, int(np.ceil(len(es) * 0.5)))
     return bool(good.sum() >= need and np.median(sk) >= SAME - 0.04)
 
@@ -373,7 +376,7 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
         # a face's shape (eyes level and apart, nose, mouth below): no wheels, buttons or trees
         tracks = [tr for tr in _tracks(dets, step * 10)
                   if (len(tr["f"]) >= 3 and max(f[14] for _i, f in tr["f"]) >= 0.7)
-                  or any(f[14] >= 0.85 and _face_like(f) for _i, f in tr["f"])]
+                  or any(f[14] >= 0.75 and _face_like(f) for _i, f in tr["f"])]
         verdict = {}
         for k2, tr in enumerate(tracks):
             es = [embs[(i, id(f))] for i, f in tr["f"] if (i, id(f)) in embs]
