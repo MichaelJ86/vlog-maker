@@ -76,7 +76,7 @@ class Seg:
                     design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
                     quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
                     caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None),
-                    talk_kept=getattr(self, "talk_kept", None))
+                    talk_kept=getattr(self, "talk_kept", None), talk=getattr(self, "talk", False))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -274,13 +274,17 @@ def _split_crop(clip, s, e, keep):
     return start / (1.0 - keep) if keep < 1 else 0.5
 
 
-def _speech_spans(clip):
+def _speech_spans(clip, groups=("speech",)):
     """Merged [(start, end)] of when anyone talks: every heard utterance (clear or not) plus the
-    sound model's speech frames (a shy child's quiet answer is often not written down)."""
+    sound model's frames for these groups (a shy child's quiet answer is often not written down;
+    laughing, crying or a squeal right after it belongs to the same moment)."""
     from . import subs, sound
     spans = [tuple(x) for x in subs.TALK.get(clip.path, [])]
-    v = (getattr(clip, "sound", None) or {}).get("speech") or []
-    spans += [(i * sound.HOP, (i + 1) * sound.HOP) for i, p in enumerate(v) if p >= sound.THRESH["speech"]]
+    snd = getattr(clip, "sound", None) or {}
+    for grp in groups:
+        v = snd.get(grp) or []
+        th = sound.THRESH.get(grp, 0.5)
+        spans += [(i * sound.HOP, (i + 1) * sound.HOP) for i, p in enumerate(v) if p >= th]
     spans.sort()
     out = []
     for a, b in spans:
@@ -291,12 +295,13 @@ def _speech_spans(clip):
     return out
 
 
-def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=9.0):
+def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=12.0, wait=3.0):
     """A shot must not end in the middle of a conversation: a question or a remark, then the
-    answer, is one piece ("say it - silence - say it again - the child's reply"). When real words
-    are heard at the cut, the shot runs on through the exchange (talk that follows within
-    `turn_gap` s) up to max_add s of extra talk, never stopping mid-line. Long silences inside the
-    added part are cut out (jump cuts in the same scene), so the wait does not drag.
+    answer, is one piece (say it - silence - say it again - the child's reply - the reaction).
+    When real words are heard at the cut, the shot runs on through the exchange (voices, laughs,
+    squeals that follow within `turn_gap` s) up to max_add s more, never stopping mid-sound.
+    Waits longer than `wait` s with nothing heard are cut out (jump cuts in the same scene).
+    These shots are marked `talk`: the voice is lifted and the music dips under them.
     A later shot of the same clip that would overlap is moved on or dropped."""
     from . import subs
     out = []
@@ -309,22 +314,22 @@ def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=9.0)
         if not any(a < end and b > end - 1.5 for a, b in words):
             out.append(g)            # nobody is saying anything at the cut
             continue
-        spans = _speech_spans(g.clip)
-        # the talk that is going on at the cut, then whatever follows within turn_gap;
-        # long waits inside are cut out, and no piece grows past max_piece seconds
+        spans = _speech_spans(g.clip, ("speech", "laugh", "scream", "cry", "cheer"))
         pieces, p0, last, added = [], g.start, end, 0.0
         for a, b in spans:
             if b <= end - 1.5:
                 continue
             if a > last + turn_gap:
                 break
-            if a > last + 1.6 and a > end:            # a long wait: cut it out, start a new piece
-                if a - 0.25 + 0.35 < b:
-                    pieces.append((p0, last + 0.25))
-                    p0 = a - 0.25
+            np0 = p0
+            if a > last + wait and a > end:            # a long wait with nothing heard: cut it out
+                np0 = a - 0.5
             take = max(0.0, b - max(a, end))
-            if added + take > max_add or b + 0.35 - p0 > max_piece:
-                break                                  # never stop in the middle of a line
+            if added + take > max_add or b + 0.35 - np0 > max_piece:
+                break                                  # never stop in the middle of a sound
+            if np0 != p0:
+                pieces.append((p0, last + 0.5))
+                p0 = np0
             added += take
             last = max(last, b)
         new_end = min(last + 0.35, g.clip.duration - 0.25)
@@ -332,12 +337,13 @@ def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=9.0)
             out.append(g)
             continue
         pieces.append((p0, new_end))
-        pieces = [(a, min(b, new_end)) for a, b in pieces if min(b, new_end) - a >= 1.0] or [(g.start, new_end)]
+        pieces = [(a, min(b, new_end)) for a, b in pieces if min(b, new_end) - a >= 1.8] or [(g.start, new_end)]
         g.talk_kept = round(new_end - end, 2)
         first = True
         for a, b in pieces:
             if first:
                 g.out_len = (b - g.start) / g.speed
+                g.talk = True
                 out.append(g)
                 first = False
                 continue
@@ -346,6 +352,7 @@ def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=9.0)
             h.orig_volume = g.orig_volume
             h.zoom = g.zoom
             h.talk_piece = True
+            h.talk = True
             out.append(h)
     # later shots of the same clip must not show the same moment twice
     final = []
@@ -1207,6 +1214,8 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
             parts.append(f"[ar{j}]")
         mix = (f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0," if len(parts) > 1 else
                f"{parts[0]}anull,")
+        if getattr(g, "talk", False):     # a quiet child's answer: lift soft voices, keep peaks
+            mix += "dynaudnorm=f=150:g=9:p=0.9:m=5,"
         fc.append(f"{mix}afade=t=in:d={fin:.2f}:curve=qsin,"
                   f"afade=t=out:st={max(0, D - fout):.3f}:d={fout:.2f}:curve=qsin[aout]")
     else:
@@ -1892,7 +1901,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
     if st.get("keep_answers", True):
-        segs = _keep_answers(segs, max_add=12.0 if include_all else 8.0,
+        segs = _keep_answers(segs, max_add=12.0 if include_all else 10.0,
                              min_shot=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
@@ -2157,6 +2166,15 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
         _log(progress, 0.95, "소리 섞고 마무리하는 중")
         mv = st["music_volume"]
+        # the music dips under kept conversations (question -> answer), so the answer is heard
+        dips, t_ = [], 0.0
+        for g in segs:
+            if getattr(g, "talk", False):
+                dips.append((t_, t_ + g.out_len))
+            t_ += g.out_len
+        if dips:
+            expr = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in dips[:60])
+            mv = f"'{mv}*(1-0.6*min(1,{expr}))':eval=frame"
         lufs = float(st.get("loudness", -14))
         if bgm:
             # how a mixing engineer would do it: phone wind rumble cut, the music ducks only for

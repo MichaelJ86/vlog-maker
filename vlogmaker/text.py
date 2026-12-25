@@ -358,9 +358,12 @@ def _t_rec(path, w, h, st, title, subtitle):
         c.text((w // 2, cy + i * int(tf.size * 1.12)), ln, tf, "#ffffff", shadow=0.5)
     if subtitle:
         m2 = re.findall(r"\d+", subtitle)
-        stamp = f"'{m2[0][-2:]}  {m2[1]}  {m2[2]}" if len(m2) >= 3 else subtitle
-        c.text((w - m - int(20 * s), h - m - int(60 * s)), stamp, font(_PF["bold"], int(58 * s)), "#ffa846",
-               anchor="rs", shadow=0.25)
+        # one date like a camcorder stamp; a date range would stamp only its first day on a shot
+        # from another day, so then no stamp at all
+        stamp = f"'{m2[0][-2:]}  {m2[1]}  {m2[2]}" if len(m2) == 3 else None
+        if stamp:
+            c.text((w - m - int(20 * s), h - m - int(60 * s)), stamp, font(_PF["bold"], int(58 * s)), "#ffa846",
+                   anchor="rs", shadow=0.25)
     return c.save(path)
 
 

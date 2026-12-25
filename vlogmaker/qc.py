@@ -54,7 +54,8 @@ def check_plan(info, st=None):
         lens = sorted(s["length"] for s in body)
         med = lens[len(lens) // 2]
         rule("shot_len", _band(med, 3.5, 6.5, 3), f"장면 길이 중간값 {med:.1f}초 (기준 3.5~6.5초)", med)
-        long_ = sum(1 for x in lens if x > 9) / len(lens)
+        # a conversation kept whole (question -> answer) may run longer on purpose
+        long_ = sum(1 for x in body if x["length"] > 9 and not x.get("talk")) / len(lens)
         rule("long_shots", _band(long_, 0, 0.12, 0.3), f"9초 넘게 늘어지는 장면이 {long_:.0%}", round(long_, 3))
         cap = sum(s["length"] if s.get("caption") else sum(q[1] - q[0] for q in s.get("quotes") or [])
                   for s in body) / max(1e-6, sum(s["length"] for s in body))
