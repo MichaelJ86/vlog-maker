@@ -178,9 +178,11 @@ def remember(groups):
     items = load_memory()
     for g in groups:
         gid = "p" + hashlib.md5(g["emb"].tobytes()).hexdigest()[:10]
-        side = g.get("extra", [])[:12]                 # side views folded in from small boxes
-        main = g["embs"][:len(g["embs"]) - len(g.get("extra", []))]
-        items.append((gid, main[:40 - len(side)] + side, g["thumb"]))
+        embs = np.asarray(g["embs"], np.float32)
+        extra = np.asarray(g.get("extra", np.zeros((0, embs.shape[1]))), np.float32).reshape(-1, embs.shape[1])
+        side = extra[:12]                             # side views folded in from small boxes
+        main = embs[:len(embs) - len(extra)]
+        items.append((gid, np.concatenate([main[:40 - len(side)], side]), g["thumb"]))
     save_memory(items)
 
 
@@ -287,6 +289,7 @@ def scan(paths, progress=None, cancel=None):
         path = os.path.join(THUMBS, f"g{k}.jpg")
         _imwrite(path, g["th"])
         out.append(dict(id=f"g{k}", thumb=path, n=g["n"], emb=g["emb"], embs=np.array(g["embs"], np.float32),
+                        extra=np.array(g["extra"], np.float32).reshape(-1, len(g["emb"])),
                         remembered=_remembered_sim(g["emb"], memory) >= SAME + 0.05))
     return out
 

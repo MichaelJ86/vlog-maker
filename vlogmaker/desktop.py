@@ -349,7 +349,8 @@ class FacePicker(QDialog):
         self.groups = {g["id"]: g for g in groups}
         lay = QVBoxLayout(self)
         tip = QLabel("얼굴을 누르면 반대쪽으로 옮겨져요. 같은 사람이 옆얼굴·마스크 때문에 두세 칸으로 나뉠 수 있어요.\n"
-                     "놔둘 얼굴에서 체크한 사람은 기억해서 다음부터 묻지 않아요.")
+                     "놔둘 얼굴에서 체크한 사람은 기억해서 다음부터 묻지 않아요.\n"
+                     "멀리 작게 나오거나 잠깐 스친 얼굴은 못 가릴 수 있어요. 올리기 전에 한 번 확인해 주세요.")
         tip.setWordWrap(True)
         lay.addWidget(tip)
         row = QHBoxLayout()
