@@ -117,7 +117,8 @@ def _frames(path, fps, width=720):
     W = width if w <= h else int(round(width * w / h / 2)) * 2
     H = int(round(h * W / w / 2)) * 2
     p = subprocess.Popen([ffm.ffmpeg_bin(), "-v", "error", "-i", path, "-vf", f"fps={fps},scale={W}:{H}",
-                          "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
+                          "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE,
+                         creationflags=ffm._NOWINDOW)
     i = 0
     try:
         while True:
@@ -429,7 +430,7 @@ def blur_copies(paths, keep_embs, drop_embs, progress=None, cancel=None):
                                 "-s", f"{W}x{H}", "-r", f"{fps:.3f}", "-i", "-", "-i", p,
                                 "-map", "0:v", "-map", "1:a?", "-map_metadata", "1", "-c:v", "libx264",
                                 "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "copy",
-                                "-shortest", tmp], stdin=subprocess.PIPE)
+                                "-shortest", tmp], stdin=subprocess.PIPE, creationflags=ffm._NOWINDOW)
         for n, (_t, im0) in enumerate(_frames(p, fps, width=1080)):
             im = im0.copy()
             for tr in hide:
