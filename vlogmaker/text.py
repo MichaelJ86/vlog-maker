@@ -358,9 +358,12 @@ def _t_rec(path, w, h, st, title, subtitle):
         c.text((w // 2, cy + i * int(tf.size * 1.12)), ln, tf, "#ffffff", shadow=0.5)
     if subtitle:
         m2 = re.findall(r"\d+", subtitle)
-        stamp = f"'{m2[0][-2:]}  {m2[1]}  {m2[2]}" if len(m2) >= 3 else subtitle
-        c.text((w - m - int(20 * s), h - m - int(60 * s)), stamp, font(_PF["bold"], int(58 * s)), "#ffa846",
-               anchor="rs", shadow=0.25)
+        # one date like a camcorder stamp; a date range would stamp only its first day on a shot
+        # from another day, so then no stamp at all
+        stamp = f"'{m2[0][-2:]}  {m2[1]}  {m2[2]}" if len(m2) == 3 else None
+        if stamp:
+            c.text((w - m - int(20 * s), h - m - int(60 * s)), stamp, font(_PF["bold"], int(58 * s)), "#ffa846",
+                   anchor="rs", shadow=0.25)
     return c.save(path)
 
 
@@ -475,7 +478,7 @@ def date_stamp(path, w, h, st, s_text):
 _EMPH = re.compile(r"\*([^*]+)\*")
 
 
-def caption(path, w, h, st, text):
+def caption(path, w, h, st, text, color=None):
     """Bottom caption. Words wrapped in *stars* are drawn bigger in the accent colour."""
     s = _scale(w, h)
     c = Canvas(w, h)
@@ -536,7 +539,7 @@ def caption(path, w, h, st, text):
         x = (w - total) / 2
         for p, e in ln:
             f = big if e else base
-            c.text((x, y0 + i * lh), p, f, st.get("caption_accent") or st["accent"] if e else st["caption_color"],
+            c.text((x, y0 + i * lh), p, f, st.get("caption_accent") or st["accent"] if e else (color or st["caption_color"]),
                    anchor="ls", shadow=0 if box else float(st.get("caption_shadow", 0.75)),
                    stroke=max(1, int(st.get("caption_stroke", 2) * s)) if st.get("caption_outline") else 0,
                    stroke_fill=st.get("caption_stroke_color", "#000000"))

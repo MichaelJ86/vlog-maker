@@ -13,6 +13,7 @@ _BAD = ("시청해주셔서", "구독", "좋아요", "MBC", "KBS", "SBS", "자�
 _model = None
 _check_model = None
 HEARD = {}   # clip path -> [(start, end, text)] from the last run (used for auto captions)
+TALK = {}    # clip path -> [(start, end)] of every heard utterance, clear or not (conversation turns)
 
 
 def available():
@@ -150,6 +151,7 @@ def _hear_paths(paths, db, progress=None):
             except Exception:
                 pass
         out[path] = clean(db[key], strict=True)      # only clearly heard lines are used
+        TALK[path] = [(float(x[0]), float(x[1])) for x in db[key]]     # when anyone speaks at all
     HEARD.update(out)
     return out
 
@@ -179,7 +181,7 @@ def add_auto_subtitles(segs, wd, W, H, st, progress=None):
                 if len(t) > 40:
                     t = t[:38] + "…"
                 n += 1
-                png = text.caption(os.path.join(wd, f"auto_{n}.png"), W, H, st, t)
+                png = text.caption(os.path.join(wd, f"auto_{n}.png"), W, H, st, t, st.get("quote_color"))
                 g.overlays.append((png, s2 - a, e2 - a, True))
     return n
 

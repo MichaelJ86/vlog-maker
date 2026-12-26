@@ -75,7 +75,10 @@ class Seg:
                     punch=self.punch, slowmo=self.blend, scene=self.scene,
                     design=getattr(self, "card_design", None), soft_ok=getattr(self, "soft_ok", False),
                     quotes=[[round(a, 2), round(b, 2), t] for a, b, t in self.quotes],
-                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None))
+                    caption_src=getattr(self, "caption_src", None), caption_p=getattr(self, "caption_p", None),
+                    hook=getattr(self, "hook", False),
+                    talk_kept=getattr(self, "talk_kept", None), talk=getattr(self, "talk", False),
+                    piece=getattr(self, "talk_piece", False))
 
 
 FINAL_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "12M", "-bufsize", "24M",
@@ -237,6 +240,182 @@ def _add_slowmo(body, beat, need_reason=False):
         g.orig_volume = 0.0
 
 
+def _split_crop(clip, s, e, keep):
+    """Where to cut a pane out of this clip so every face stays whole: the crop offset as a
+    fraction (0 = top / left, 0.5 = centre), or None when the faces cannot all fit
+    (a singer's head cut off at the top of the pane is worse than no split at all).
+    `keep` = the part of the frame a pane shows along the cut direction (0-1)."""
+    from . import scene
+    if not orient.available():
+        return 0.5
+    spans = []
+    for f in (0.2, 0.5, 0.8):
+        fr = scene._grab(clip, s + (e - s) * f, size=480)
+        if fr is None:
+            continue
+        h, w = fr.shape[:2]
+        det = orient._detector(w, h)
+        det.setInputSize((w, h))
+        _n, faces = det.detect(fr)
+        vert = h >= w
+        for r in (faces if faces is not None else []):
+            x, y, bw, bh = (float(v) for v in r[:4])
+            if bw < w * 0.05:
+                continue
+            if vert:      # head and hair above the box, chin below it
+                spans.append(((y - 0.45 * bh) / h, (y + 1.2 * bh) / h))
+            else:
+                spans.append(((x - 0.3 * bw) / w, (x + 1.3 * bw) / w))
+    if not spans:
+        return 0.5
+    lo = max(0.0, min(a for a, _ in spans))
+    hi = min(1.0, max(b for _, b in spans))
+    if hi - lo > keep:
+        return None
+    start = min(max((lo + hi) / 2 - keep / 2, 0.0), 1.0 - keep)      # window start, 0..1-keep
+    return start / (1.0 - keep) if keep < 1 else 0.5
+
+
+def _speech_spans(clip, groups=("speech",)):
+    """Merged [(start, end)] of when anyone talks: every heard utterance (clear or not) plus the
+    sound model's frames for these groups (a shy child's quiet answer is often not written down;
+    laughing, crying or a squeal right after it belongs to the same moment)."""
+    from . import subs, sound
+    spans = [tuple(x) for x in subs.TALK.get(clip.path, [])]
+    snd = getattr(clip, "sound", None) or {}
+    for grp in groups:
+        v = snd.get(grp) or []
+        th = sound.THRESH.get(grp, 0.5)
+        spans += [(i * sound.HOP, (i + 1) * sound.HOP) for i, p in enumerate(v) if p >= th]
+    spans.sort()
+    out = []
+    for a, b in spans:
+        if out and a <= out[-1][1] + 0.3:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _keep_answers(segs, max_add=12.0, turn_gap=6.0, min_shot=2.0, max_piece=20.0, wait=3.0):
+    """A shot must not end in the middle of a conversation: a question or a remark, then the
+    answer, is one piece (say it - silence - say it again - the child's reply - the reaction).
+    When real words are heard at the cut, the shot runs on through the exchange (voices, laughs,
+    squeals that follow within `turn_gap` s) up to max_add s more, never stopping mid-sound.
+    Waits longer than `wait` s with nothing heard are cut out (jump cuts in the same scene).
+    These shots are marked `talk`: the voice is lifted and the music dips under them.
+    A later shot of the same clip that would overlap is moved on or dropped."""
+    from . import subs
+    out = []
+    for g in segs:
+        words = subs.TALK.get(g.clip.path) if g.kind == "body" else None
+        if not words or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0:
+            out.append(g)
+            continue
+        end = g.start + g.src_len
+        if not any(a < end and b > end - 1.5 for a, b in words):
+            out.append(g)            # nobody is saying anything at the cut
+            continue
+        spans = _speech_spans(g.clip, ("speech", "laugh", "scream", "cry", "cheer"))
+        pieces, p0, last, added = [], g.start, end, 0.0
+        for a, b in spans:
+            if b <= end - 1.5:
+                continue
+            if a > last + turn_gap:
+                break
+            np0 = p0
+            if a > last + wait and a > end:            # a long wait with nothing heard: cut it out
+                np0 = a - 0.5
+            take = max(0.0, b - max(a, end))
+            if added + take > max_add or b + 0.35 - np0 > max_piece:
+                break                                  # never stop in the middle of a sound
+            if np0 != p0:
+                pieces.append((p0, last + 0.5))
+                p0 = np0
+            added += take
+            last = max(last, b)
+        new_end = min(last + 0.35, g.clip.duration - 0.25)
+        if new_end <= end + 0.3:
+            out.append(g)
+            continue
+        pieces.append((p0, new_end))
+        pieces = [(a, min(b, new_end)) for a, b in pieces if min(b, new_end) - a >= 1.8] or [(g.start, new_end)]
+        g.talk_kept = round(new_end - end, 2)
+        first = True
+        for a, b in pieces:
+            if first:
+                g.out_len = (b - g.start) / g.speed
+                g.talk = True
+                out.append(g)
+                first = False
+                continue
+            h = Seg(g.clip, a, b - a, "body")
+            h.trans = ("cut", CUT)
+            h.orig_volume = g.orig_volume
+            h.zoom = g.zoom
+            h.talk_piece = True
+            h.talk = True
+            out.append(h)
+    # later shots of the same clip must not show the same moment twice
+    final = []
+    for g in out:
+        if g.kind != "body" or g.layout != "single" or getattr(g, "talk_piece", False):
+            final.append(g)
+            continue
+        drop = False
+        for f in final[-4:]:
+            if f.kind == "body" and f.clip is g.clip and f.layout == "single" \
+                    and g.start < f.start + f.src_len and g.start + g.src_len > f.start:
+                cut = f.start + f.src_len - g.start
+                if g.start < f.start or g.src_len - cut < max(2.0, min_shot):
+                    drop = True
+                    break
+                g.start += cut
+                g.out_len -= cut / g.speed
+        if not drop:
+            final.append(g)
+    return final
+
+
+def _trim_talk(segs, wait=0.8, pad=0.2, min_total=4.0):
+    """걍밍경-style: inside a talking scene the empty pauses are cut out (jump cuts in the same
+    shot), so a scene can stay on longer without dragging. Only pauses longer than `wait` s
+    between heard sounds go; every word stays. Pieces under 1 s are not made (the pause stays)."""
+    from . import subs
+    out = []
+    for g in segs:
+        if g.kind != "body" or g.layout != "single" or g.speed != 1 or g.orig_volume <= 0 \
+                or not subs.TALK.get(g.clip.path) or g.punch is not None:
+            out.append(g)
+            continue
+        a0, b0 = g.start, g.start + g.src_len
+        spans = [(max(a, a0), min(b, b0)) for a, b in _speech_spans(g.clip, ("speech", "laugh", "scream", "cry", "cheer"))
+                 if b > a0 and a < b0]
+        if len(spans) < 2:
+            out.append(g)
+            continue
+        keep, cur = [], a0
+        for (a, b), (c, d) in zip(spans, spans[1:]):
+            if c - b > wait and b + pad - cur >= 1.0 and b0 - (c - pad) >= 1.0:
+                keep.append((cur, b + pad))
+                cur = c - pad
+        keep.append((cur, b0))
+        if len(keep) < 2 or sum(y - x for x, y in keep) < min_total:
+            out.append(g)
+            continue
+        g.out_len = keep[0][1] - g.start
+        out.append(g)
+        for x, y in keep[1:]:
+            h = Seg(g.clip, x, y - x, "body")
+            h.trans = ("cut", CUT)
+            h.orig_volume = g.orig_volume
+            h.zoom = 0.0
+            h.talk_piece = True
+            h.talk = getattr(g, "talk", False)
+            out.append(h)
+    return out
+
+
 def _make_splits(body, rng, beat, gap=4):
     """Two short clips filmed back-to-back at the same place -> one split-screen shot."""
     out, last_split, i = [], -9, 0
@@ -252,8 +431,17 @@ def _make_splits(body, rng, beat, gap=4):
         if ok:
             L = min(max(a.out_len, b.out_len), b.clip.duration - b.start - 0.15,
                     a.clip.duration - a.start - 0.15)
+            crops = None
             if L >= 2 * beat:
+                try:
+                    keep = 0.5 if a.clip.portrait else 0.6
+                    crops = (_split_crop(a.clip, a.start, a.start + L, keep),
+                             _split_crop(b.clip, b.start, b.start + L, keep))
+                except Exception:
+                    crops = (0.5, 0.5)
+            if L >= 2 * beat and None not in crops:
                 a.layout = "split"
+                a.crop_f = crops
                 a.speed, a.blend = 1.0, False
                 a.clip2, a.start2 = b.clip, b.start
                 a.out_len = float(L)
@@ -300,6 +488,10 @@ def _add_punches(body, gap=3, kinds=("laugh", "cheer")):
         kind, tm = hit
         if kind == "laugh" and sound.level(g.clip, "cry", tm - 0.5, tm + 0.5) > sound.level(g.clip, "laugh", tm - 0.5, tm + 0.5):
             continue          # crying, not laughing
+        if kind == "laugh":
+            from . import scene
+            if not scene.visible_smile(g.clip, tm):
+                continue      # heard, but nobody on screen is laughing (homework face + 꺄르르 = wrong)
         g.punch = max(0.3, tm - g.start - 0.15)
         g.punch_kind = kind
         last = k
@@ -466,6 +658,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
 
     # ---- title shot: calm, sharp moment
     title_len = 2.6 if short else max(3.2, st["title_beats"] * beat)
+    if st.get("title_sec") and not short:      # a cold open has a fixed length
+        title_len = float(st["title_sec"])
     best = None
     teaser_spans = {}
     for g in teaser:
@@ -497,7 +691,9 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
     title_seg = None
     if best:
         title_seg = Seg(best[1], best[2], title_len, "title")
-        title_seg.orig_volume = st["teaser_orig_volume"]
+        title_seg.orig_volume = st.get("title_orig_volume", st["teaser_orig_volume"])
+        # a cold open (no collage, the title sits on a lively moment with its sound) is content
+        title_seg.hook = st.get("title_pick") == "fun" and not teaser
         title_seg.zoom = st["push_in"] * 1.2
         title_seg.trans = ("dissolve", 0.6)
         if not teaser:
@@ -734,6 +930,8 @@ def plan(clips, st, bpm, target, rng, captions, use_slowmo=True, time_chips=True
                     if g.punch < 0.4:
                         g.punch, g.punch_kind = None, None
             out_body.append(card)
+            if g.chip and any(ch.isdigit() for ch in g.chip) and "일" in g.chip:
+                g.chip = None         # the card already says the date: no second '10월 10일' on top
             g.chapter = False
             g.trans = ("dissolve", 0.45)
         out_body.append(g)
@@ -828,8 +1026,12 @@ def _look(st, clip):
     return look
 
 
-def _cover(W, H):
-    return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+def _cover(W, H, f=0.5):
+    """Scale to cover W x H and crop; f = where the crop sits (0 top/left, 0.5 centre, 1 bottom/right)."""
+    if abs(f - 0.5) < 1e-3:
+        return f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
+    return (f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:x='(iw-{W})*{f:.3f}':y='(ih-{H})*{f:.3f}'")
 
 
 def _fit_source(clip, W, H, speed_f="", pad=1.0):
@@ -875,7 +1077,7 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
         fc.append(f"color=c=0xf6efe6:s={W}x{H}:r={FPS}:d={D:.3f}[bgc]")
         for k, c in ((0, g.clip), (1, g.clip2)):
             fc.append(f"[{k}:v]{orient.vf(c)}fps={FPS}:start_time=0,tpad=stop_mode=clone:stop_duration={g.handle + 0.6:.2f},"
-                      f"{_cover(pw, ph)},{_exposure_filter(c)}{st['grade']}[p{k}]")
+                      f"{_cover(pw, ph, getattr(g, 'crop_f', (0.5, 0.5))[k])},{_exposure_filter(c)}{st['grade']}[p{k}]")
         fc.append(f"[bgc][p0]overlay=0:0[s0];[s0][p1]overlay={pos2}:eval=frame[s1]")
         look = ""
         if st.get("vignette"):
@@ -1057,6 +1259,8 @@ def _render_seg(g, idx, W, H, st, wd, stamp_png):
             parts.append(f"[ar{j}]")
         mix = (f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0," if len(parts) > 1 else
                f"{parts[0]}anull,")
+        if getattr(g, "talk", False):     # a quiet child's answer: lift soft voices, keep peaks
+            mix += "dynaudnorm=f=150:g=9:p=0.9:m=5,alimiter=limit=0.7:level=false,"
         fc.append(f"{mix}afade=t=in:d={fin:.2f}:curve=qsin,"
                   f"afade=t=out:st={max(0, D - fout):.3f}:d={fout:.2f}:curve=qsin[aout]")
     else:
@@ -1746,6 +1950,13 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
             pass
     segs = plan(clips, st, bpm, target, rng, captions, use_slowmo=slowmo,
                     time_chips=time_chips, date_cards=date_cards, include_all=include_all)
+    if st.get("keep_answers", True):
+        # a short reel has no room for a long exchange: only a quick reply is kept there
+        segs = _keep_answers(segs, max_add=12.0 if include_all else min(10.0, target * 0.12),
+                             max_piece=20.0 if include_all else min(20.0, max(7.0, target * 0.2)),
+                             min_shot=float(st.get("min_shot", 0) or 0))
+    if st.get("talk_trim"):
+        segs = _trim_talk(segs, wait=float(st["talk_trim"]), min_total=float(st.get("min_shot", 0) or 0))
     from . import moments as _mom
     for g in segs:
         if g.kind == "body":
@@ -1855,12 +2066,14 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 p = text.chapter_label(os.path.join(wd, f"chap_{i}.png"), W, H, st, a, b)
                 g.overlays.append((p, 0.3, min(g.out_len, 3.2), True))
             for qi, (q0, q1, qt) in enumerate(g.quotes):
-                p = text.caption(os.path.join(wd, f"quote_{i}_{qi}.png"), W, H, st, qt)
+                p = text.caption(os.path.join(wd, f"quote_{i}_{qi}.png"), W, H, st, qt, st.get("quote_color"))
                 g.overlays.append((p, q0, q1, True))
             if g.caption:
                 p = text.caption(os.path.join(wd, f"cap_{i}.png"), W, H, st, g.caption)
+                # a conversation kept whole can run long: the line stays only as long as a normal shot
+                cap_end = min(g.out_len - 0.1, 5.5) if getattr(g, "talk", False) else g.out_len - 0.1
                 if fun:
-                    _pop_in(g, p, 0.2, g.out_len - 0.1, "pop")
+                    _pop_in(g, p, 0.2, cap_end, "pop")
                 else:
                     nxt = segs[i + 1] if i + 1 < len(segs) else None
                     if (st.get("caption_carry") and nxt is not None and g.out_len < 2.8 and nxt.kind == "body"
@@ -1870,7 +2083,7 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                         g.overlays.append((p, 0.25, g.out_len + g.handle, "in"))
                         nxt.overlays.append((p, 0.0, max(0.6, min(nxt.out_len - 0.2, 3.8 - g.out_len)), "out"))
                     else:
-                        g.overlays.append((p, 0.25, g.out_len - 0.2, True))
+                        g.overlays.append((p, 0.25, cap_end - 0.1, True))
             if g.kind == "body" and g.layout == "single" and (
                     fun or getattr(g.clip, "effect", None) not in (None, "auto", "none")
                     or g.ai_effect not in (None, "none")):
@@ -1911,7 +2124,10 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
                 label = None
                 if tm.date() != sit_state.get("day"):
                     hl = _hol(tm.date())
-                    label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
+                    if not (g.kind == "body" and g.chapter):     # the chapter label already shows the date
+                        label = f"{tm.month}월 {tm.day}일" + (f" {hl}" if hl else "")
+                    elif hl:
+                        label = hl
                     sit_state["day"] = tm.date()
                 sk = getattr(g, "scene", None)
                 if sk in VAR_SITU and sk != sit_state.get("scene") and not (
@@ -2006,6 +2222,15 @@ def make_vlog(inputs, out_path, title=None, subtitle=None, style="엄마취향",
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
         _log(progress, 0.95, "소리 섞고 마무리하는 중")
         mv = st["music_volume"]
+        # the music dips under kept conversations (question -> answer), so the answer is heard
+        dips, t_ = [], 0.0
+        for g in segs:
+            if getattr(g, "talk", False):
+                dips.append((t_, t_ + g.out_len))
+            t_ += g.out_len
+        if dips:
+            expr = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in dips[:60])
+            mv = f"'{mv}*(1-0.6*min(1,{expr}))':eval=frame"
         lufs = float(st.get("loudness", -14))
         if bgm:
             # how a mixing engineer would do it: phone wind rumble cut, the music ducks only for

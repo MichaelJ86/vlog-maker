@@ -52,5 +52,7 @@ SCENES = {
               "a child looking down", "a kitchen", "a hallway in an apartment", "people sitting and talking",
               "an underground parking garage", "a parking lot with cars", "a child walking in a parking garage",
               "a shopping cart in a parking lot", "a shopping mall corridor", "an elevator", "a city street sidewalk",
-              "a child walking on the floor at home", "a row of books on the floor", "a child walking indoors"],
+              "a child walking on the floor at home", "a row of books on the floor", "a child walking indoors",
+              "a child in a white fleece jacket", "a child wearing a fluffy winter jacket", "a child in a padded coat",
+              "a child dancing on the street", "a child in a hoodie and jeans"],
 }
